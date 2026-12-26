@@ -6,7 +6,7 @@ import type { GenreGroup } from '../src/core/groups';
 import { DEFAULT_SETTINGS, type Dataset } from '../src/core/types';
 import { createGroupLayer, GROUP_COLORS, GROUPS_KEY, groupsOfScene, readGroupsOn, writeGroupsOn } from '../src/ui/groups';
 import { buildScene } from '../src/ui/select';
-import { $, all, byText, card, fakeApi, flush, poolFor, press, S, save, start, startSignedUp } from './ui-stub';
+import { $, all, byText, card, fakeApi, poolFor, press, S, save, settle, start, startSignedUp } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/index')>()),
@@ -15,7 +15,7 @@ vi.mock('../src/core/index', async (importOriginal) => ({
 
 const tap = async (el: Element) => {
   press(el);
-  await flush();
+  await settle();
 };
 const group = (genre: GenreGroup['genre'], ids: string[], at: { x: number; y: number }[]): GenreGroup => ({
   genre, ids, circles: at.map((p) => ({ ...p, r: 33 })), top: { x: at[0]!.x, y: at[0]!.y - 33 },

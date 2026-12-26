@@ -23,7 +23,7 @@ import { createSignup } from './signup';
 import { createStartup } from './startup';
 import { appendListen, erase, LEGACY_KEYS, load, save, STORAGE_KEY, type LoadStatus } from './storage';
 import { artistLabel, UNKNOWN_ARTIST } from './text';
-import { createTree, type Look, type Motion } from './tree';
+import { createTree, type KeepView, type Look, type Motion } from './tree';
 
 const UNDO_MS = 5000;
 /** In narrow windows the page scrolls, so the graph cannot take its height from the window. */
@@ -33,6 +33,11 @@ const STACKED_AREA = 240_000;
 const NARROW = '(max-width: 899px)';
 /** How long my circle takes from the sign-up screen into the middle of the graph. */
 const FLIGHT_MS = 450;
+/**
+ * After the last press the app waits this long before it asks for a new pool, so that several songs pressed in a row
+ * become one request and the graph does not move under the hand.
+ */
+export const PRESS_QUIET_MS = 500;
 /** The notice that songs are being looked for appears only when it takes longer than this, and says so when it takes much longer. */
 export const WORKING_DELAY_MS = 300;
 export const WORKING_LONG_MS = 8000;
@@ -40,13 +45,22 @@ export const WORKING_LONG_MS = 8000;
 export const ARTISTS_WAIT_MS = 20_000;
 export const ARTISTS_POLL_MS = 3000;
 
+const quoted = (titles: string[]) => titles.map((title) => `'${title}'`).join(', ');
+
 export const TEXTS = {
-  working: (title: string) => `'${title}' 주변의 노래를 찾고 있어요`,
+  /** The newest song by name; `others`: how many more were pressed. */
+  working: (title: string, others = 0) => `'${title}'${others ? ` 외 ${others}곡` : ''} 주변의 노래를 찾고 있어요`,
   workingAgain: '주변의 노래를 다시 찾고 있어요',
   workingLong: '조금 더 걸리고 있어요',
   keptPool: '새 노래를 불러오지 못해 지금 있는 노래로 추천했어요.',
   /** No particle after the title: it may be Latin, and the verb ending does not depend on the last sound. */
   songFailed: (title: string) => `'${title}' 노래를 불러오지 못해서 기록하지 않았어요.`,
+  /** When several were pressed: which ones were not recorded, and what happened to the others. */
+  songsFailed: (titles: string[], kept: number) =>
+    `노래 ${titles.length}곡을 불러오지 못해서 기록하지 않았어요: ${quoted(titles)}.${kept ? ` 나머지 ${kept}곡은 지금 있는 노래로 추천했어요.` : ''}`,
+  noInfoOf: (titles: string[]) => `정보가 없어 추천에 쓸 수 없는 노래 ${titles.length}곡은 기록하지 않았어요: ${quoted(titles)}.`,
+  noLinksOf: (titles: string[]) => `아직 이어지는 데이터가 없는 노래가 ${titles.length}곡 있어요: ${quoted(titles)}. 다른 노래를 더 들으면 추천에 반영돼요.`,
+  recordedMore: (count: number) => `누른 노래 ${count}곡의 추천을 함께 찾아요.`,
   noInfo: '이 노래는 정보가 없어 추천에 쓸 수 없어요.',
   noLinks: '이 노래는 아직 이어지는 데이터가 없어요. 다른 노래를 더 들으면 추천에 반영돼요.',
   retry: '다시 시도',
@@ -97,34 +111,44 @@ function createNotice(className: string, hide: () => void) {
 function createWorking() {
   const text = h('span');
   const el = h('div', { class: 'working', role: 'status', hidden: true }, h('i', { 'aria-hidden': 'true' }), text);
-  let timers: ReturnType<typeof setTimeout>[] = [];
+  let showTimer: ReturnType<typeof setTimeout> | undefined;
+  let longTimer: ReturnType<typeof setTimeout> | undefined;
   let message = '';
   let long = false;
   let running = false;
   const write = () => { text.textContent = long ? TEXTS.workingLong : message; };
+  /** A new message is a new search: only from then on does it count as taking long. */
+  const change = (next: string) => {
+    message = next;
+    long = false;
+    clearTimeout(longTimer);
+    longTimer = setTimeout(() => { long = true; write(); }, WORKING_LONG_MS);
+    if (!el.hidden) write();
+  };
   return {
     el,
     begin(next: string): void {
-      message = next;
-      if (running) {
-        write();
-        return;
-      }
+      if (running && next === message) return;
+      change(next);
+      if (running) return;
       running = true;
-      long = false;
-      timers = [
-        setTimeout(() => { write(); el.hidden = false; }, WORKING_DELAY_MS),
-        setTimeout(() => { long = true; write(); }, WORKING_LONG_MS),
-      ];
+      showTimer = setTimeout(() => { write(); el.hidden = false; }, WORKING_DELAY_MS);
+    },
+    /** Other words for what is already shown; does not start anything. */
+    update(next: string): void {
+      if (running && next !== message) change(next);
     },
     end(): void {
-      timers.forEach(clearTimeout);
-      timers = [];
+      clearTimeout(showTimer);
+      clearTimeout(longTimer);
       running = false;
       el.hidden = true;
     },
   };
 }
+
+/** A song that was pressed. wasRemoved: it had been taken out of the recommendations; the press undid that. */
+interface Press { id: string; wasRemoved: boolean }
 
 type Outcome = { kind: 'ok'; pool: PoolResponse } | { kind: 'failed'; error: ApiError } | { kind: 'stale' };
 
@@ -142,13 +166,22 @@ export function startApp(root: HTMLElement, api: Api): void {
   const storage = () => window.localStorage;
 
   const loaded = load(storage);
-  let { profile, history, settings, feedback } = loaded;
+  let { profile, settings, feedback } = loaded;
+  /**
+   * The listens pressed here are kept in two parts, and everything else is derived from them:
+   * `base` are the ones a pool has answered for, `pending` the ones pressed since, in the order of the presses.
+   * Saved and sent is recorded() = base + pending; the results are calculated from basis() = base only.
+   * A press adds to `pending`; settle() moves all of them to `base` at once, or drops them.
+   */
+  let base = loaded.history;
+  let pending: Press[] = [];
+  const recorded = () => pending.reduce((all, { id }) => appendListen(all, id), base);
   /** The connected platform and its imported listens (docs/impl/D-platform-connect.md); null when not connected. */
   let link: Link | null = loaded.link ?? null;
-  /** Every listen that counts: the imported ones (oldest first), then the ones pressed here. At most 100. `history` is only the ones pressed here. */
-  const counted = () => listensOf(history, link);
+  /** Every listen that counts: the imported ones (oldest first), then the ones pressed here. At most 100. */
+  const counted = () => listensOf(recorded(), link);
   /** The listens that the shown results are calculated for. A new listen counts only when its pool has come. */
-  let basis = counted();
+  const basis = () => listensOf(base, link);
   let canSave = loaded.status !== 'blocked';
   let compare = false;
   let formula: Formula = 'new';
@@ -304,10 +337,16 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** Number of the latest request; the answer of any other is ignored. */
   let run = 0;
   let request: AbortController | null = null;
-  /** Listens that were recorded but are not yet confirmed by a pool. */
-  let unconfirmed: string[] = [];
+  /** The quiet time after a press; at its end refresh() asks. Only listen() starts it, and whatever cancels or replaces the request ends it. */
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  /** The pool on the screen is not the one for the present state: a new one is being asked for, or has to be. */
+  let owed = false;
+  /** While the first pool of a screen (start, sign-up) is waited for: asks for it again. That screen then does the rest. */
+  let opening: (() => void) | null = null;
 
+  /** Nothing is on its way after this: no quiet time, no request, and a late answer is ignored. */
   function cancelPool(): void {
+    clearTimeout(quiet);
     run++;
     request?.abort();
     request = null;
@@ -315,10 +354,10 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** Asks for a pool for the profile and the history as they are now. An earlier request is cancelled. */
   async function requestPool(): Promise<Outcome> {
-    request?.abort();
+    cancelPool();
     const mine = new AbortController();
     request = mine;
-    const number = ++run;
+    const number = run;
     try {
       const removed = feedback.removed.slice(-MAX_FEEDBACK);
       const pool = await api.pool({ taste: tasteOf(profile!), history: counted(), ...(removed.length > 0 ? { removed } : {}) }, mine.signal);
@@ -349,6 +388,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   async function boot(motion: Motion, start: DOMRect | null): Promise<void> {
     app.hidden = true;
     startup.loading();
+    opening = () => void boot(motion, start);
     const out = await requestPool();
     if (out.kind === 'stale') return;
     if (out.kind === 'failed' || !install(out.pool)) {
@@ -356,35 +396,100 @@ export function startApp(root: HTMLElement, api: Api): void {
       return;
     }
     startup.hide();
-    basis = counted();
+    opening = null;
+    settle((id) => out.pool.missing.includes(id));
     enter(motion, start);
     // Nothing is focused on a reload: a ring and a tooltip nobody asked for would be there at once. Tab reaches the graph.
   }
 
-  /** Shows or hides what tells that songs are being looked for. */
-  function busy(on: boolean, text = '', pressed: string | null = null): void {
-    if (on) working.begin(text);
-    else working.end();
-    tree.pending(on ? pressed : null);
-    panel.busy(on);
+  /** Marks the pressed songs, all of them, and the list that is about to change. */
+  function showPending(): void {
+    tree.pending(new Set(pending.map(({ id }) => id)));
+    panel.busy(owed);
   }
 
-  /** After a change that needs no waiting (clearing, another tab): a new pool follows in the background. */
-  async function refreshQuietly(): Promise<void> {
+  function workingText(): string {
+    const newest = pending.at(-1);
+    return newest ? TEXTS.working(song(newest.id).title, pending.length - 1) : TEXTS.workingAgain;
+  }
+
+  /** Ends the waiting for all pressed songs together: those that `isGone` are taken back out, the others stay. */
+  function settle(isGone: (id: string) => boolean): { kept: string[]; gone: string[] } {
+    const gone = pending.filter(({ id }) => isGone(id));
+    const kept = pending.filter(({ id }) => !isGone(id));
+    base = kept.reduce((all, { id }) => appendListen(all, id), base);
+    for (const { id, wasRemoved } of gone) if (wasRemoved) feedback = removeSong(feedback, id);
+    pending = [];
+    owed = false;
+    if (gone.length) persist();
+    working.end();
+    showPending();
+    const ids = (list: Press[]) => [...new Set(list.map(({ id }) => id))];
+    return { kept: ids(kept), gone: ids(gone) };
+  }
+
+  /**
+   * Asks at once for the pool of the present state, whatever was on its way, and applies the answer once for everything
+   * pressed until then. A press meanwhile cancels it (listen), so an answer that is used always covers all of `pending`.
+   * keepView: the zoom after an answer that is not about pressed songs.
+   */
+  async function refresh(keepView: KeepView = false): Promise<void> {
+    if (!profile) return;
+    owed = true;
     problem.close();
-    busy(true, TEXTS.workingAgain);
+    if (opening) return opening();
+    if (!recommender) return;
+    showPending();
+    working.begin(workingText());
     const out = await requestPool();
     if (out.kind === 'stale') return;
-    busy(false);
-    if (out.kind === 'failed' || !install(out.pool)) {
-      showProblem(TEXTS.keptPool, () => void refreshQuietly());
+    if (out.kind === 'failed') return refreshFailed(out.error, keepView);
+    if (!install(out.pool)) return refreshFailed({ code: 'bad_response', message: TEXTS.badAnswer }, keepView);
+    const { kept, gone } = settle((id) => out.pool.missing.includes(id));
+    const several = kept.length + gone.length > 1;
+    recalculate();
+    if (!kept.length && !gone.length) {
+      render('adjust', keepView);
+      announce(`추천을 새로 찾았어요. ${summary()}`);
       return;
     }
-    basis = counted();
-    recalculate();
-    render('adjust');
-    announce(`추천을 새로 찾았어요. ${summary()}`);
+    render('listen', 'zoom');
+    announce(summary());
+    const { links } = recommender;
+    const lonely = kept.filter((id) => !links.some((l) => l.a === id || l.b === id));
+    if (lonely.length) {
+      const text = several ? TEXTS.noLinksOf(titles(lonely)) : TEXTS.noLinks;
+      // An undo that is still offered must stay reachable.
+      if (!undo) notice.show(text, TEXTS.close);
+      announce(text);
+    }
+    if (gone.length) showProblem(several ? TEXTS.noInfoOf(titles(gone)) : TEXTS.noInfo, null);
   }
+
+  /** No new pool: pressed songs that the present pool has count with it, the others are taken back. */
+  function refreshFailed(error: ApiError, keepView: KeepView): void {
+    const { songs } = recommender!;
+    const { kept, gone } = settle((id) => !songs.has(id));
+    if (kept.length || gone.length) {
+      recalculate();
+      render(kept.length ? 'listen' : 'adjust', 'zoom');
+    }
+    if (!gone.length) return showProblem(TEXTS.keptPool, () => void refresh(kept.length ? 'zoom' : keepView));
+    const text = kept.length || gone.length > 1 ? TEXTS.songsFailed(titles(gone), kept.length)
+      : error.code === 'no_songs' ? error.message : TEXTS.songFailed(titles(gone)[0]!);
+    // The kept ones are recorded already: asking again covers them too.
+    showProblem(text, () => {
+      if (!profile || !recommender) return;
+      gone.forEach(record);
+      page = 'list';
+      selected = null;
+      persist();
+      render(null);
+      void refresh('zoom');
+    });
+  }
+
+  const titles = (ids: string[]) => ids.map((id) => song(id).title);
 
   // ---- Sign-up ----------------------------------------------------------
 
@@ -395,6 +500,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   function openSignup(from: Profile | null, note?: string): void {
     signup?.view.stop();
     signup?.view.el.remove();
+    opening = null;
     let committed = false;
     const view = createSignup({
       api, profile: from, note,
@@ -407,6 +513,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       },
       onEdit() {
         signupRun++;
+        opening = null;
         cancelPool();
       },
       onCancel() {
@@ -418,6 +525,8 @@ export function startApp(root: HTMLElement, api: Api): void {
         cancelPool();
         closeSignup();
         menu.toggle.focus();
+        // What was on its way for the graph behind the questions was cancelled too.
+        if (owed) void refresh('zoom');
       },
     });
     signup = { view, isNew: from === null };
@@ -433,6 +542,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   async function finishSignup(view: ReturnType<typeof createSignup>, isNew: boolean, start: DOMRect | null): Promise<void> {
     const number = ++signupRun;
     const began = Date.now();
+    opening = () => void finishSignup(view, isNew, start);
     view.wait();
     for (;;) {
       const out = await requestPool();
@@ -445,18 +555,22 @@ export function startApp(root: HTMLElement, api: Api): void {
       }
       if (!install(out.pool)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew, start));
       const lost = out.pool.pendingArtists.map((id) => profile?.artistNames[id]).filter((name): name is string => !!name);
-      basis = counted();
+      const { kept, gone } = settle((id) => out.pool.missing.includes(id));
       closeSignup();
+      // An earlier failure is over: this pool is the new one.
+      problem.close();
       enter('grow', start);
       if (isNew) tree.focus(true);
       else menu.toggle.focus();
       if (lost.length) showNotice(TEXTS.artistsNotFound(lost), TEXTS.close);
+      if (gone.length) showProblem(kept.length + gone.length > 1 ? TEXTS.noInfoOf(titles(gone)) : TEXTS.noInfo, null);
       return;
     }
   }
 
   function closeSignup(): void {
     signupRun++;
+    opening = null;
     const el = signup?.view.el;
     signup?.view.stop();
     root.insertBefore(notices, live);
@@ -502,8 +616,11 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** Back to the very beginning, here or because another tab deleted the profile. */
   function forget(): void {
     cancelPool();
-    unconfirmed = [];
-    busy(false);
+    base = [];
+    pending = [];
+    owed = false;
+    working.end();
+    showPending();
     hideNotice();
     problem.close();
     startup.hide();
@@ -516,10 +633,8 @@ export function startApp(root: HTMLElement, api: Api): void {
     finalPick.updateTaste([]);
     panel.player?.stop();
     profile = null;
-    history = [];
     link = null;
     feedback = NO_FEEDBACK;
-    basis = [];
     settings = { ...DEFAULT_SETTINGS };
     results = null;
     recommender = null;
@@ -543,72 +658,33 @@ export function startApp(root: HTMLElement, api: Api): void {
     } else listen(id);
   }
 
-  /** Records the listen at once; the recommendations change when the songs around it have come (design doc 7.2). */
-  function listen(id: string): void {
-    if (history.at(-1) === id || !profile || !recommender) return;
-    history = appendListen(history, id);
+  /** Adds a press to the listens. False when it changes nothing: the song is the latest one (pressed or imported), or is waiting for its pool already. */
+  function record(id: string): boolean {
+    if (counted().at(-1) === id || pending.some((p) => p.id === id)) return false;
+    pending = [...pending, { id, wasRemoved: feedback.removed.includes(id) }];
     // Listening to a song that was taken out of the recommendations is a change of mind.
     feedback = restoreSong(feedback, id);
-    unconfirmed.push(id);
+    return true;
+  }
+
+  /**
+   * Records the listen at once; the recommendations change when the songs around it have come (design doc 7.2).
+   * Several presses in a row become one request: each one starts the quiet time again.
+   */
+  function listen(id: string): void {
+    if (!profile || !recommender || !record(id)) return;
+    cancelPool();
+    owed = true;
     page = 'list';
     selected = null;
     problem.close();
     if (!undo) hideNotice();
     persist();
     render(null);
-    announce(`들은 곡으로 기록했어요: ${songName(id)}.`);
-    void settleListen(id);
-  }
-
-  /** Takes the listens `gone` out of the history again, where they were just added. */
-  function takeBack(gone: ReadonlySet<string>, added: number): void {
-    const from = history.length - added;
-    history = history.filter((id, i) => !(i >= from && gone.has(id))).filter((id, i, kept) => id !== kept[i - 1]);
-    persist();
-  }
-
-  async function settleListen(id: string): Promise<void> {
-    busy(true, TEXTS.working(song(id).title), id);
-    const out = await requestPool();
-    if (out.kind === 'stale') return;
-    busy(false);
-    const added = unconfirmed;
-    unconfirmed = [];
-    if (out.kind === 'failed' || !install(out.pool)) {
-      const error = out.kind === 'failed' ? out.error : { code: 'bad_response', message: TEXTS.badAnswer };
-      return listenFailed(id, added, error);
-    }
-    const missing = new Set(out.pool.missing);
-    const gone = new Set(added.filter((x) => missing.has(x)));
-    if (gone.size) takeBack(gone, added.length);
-    basis = counted();
-    recalculate();
-    render('listen');
-    announce(`${summary()}`);
-    if (gone.has(id)) showProblem(TEXTS.noInfo, null);
-    else if (recommender && !recommender.links.some((l) => l.a === id || l.b === id) && history.at(-1) === id) {
-      notice.show(TEXTS.noLinks, TEXTS.close);
-      announce(TEXTS.noLinks);
-    }
-  }
-
-  function listenFailed(id: string, added: string[], error: ApiError): void {
-    const pool = recommender!.songs;
-    const gone = new Set(added.filter((x) => !pool.has(x)));
-    if (!gone.has(id)) {
-      // The song is in the pool that is there: calculate with that.
-      unconfirmed = added;
-      basis = counted();
-      recalculate();
-      render('listen');
-      showProblem(TEXTS.keptPool, () => { void settleListen(id); });
-      return;
-    }
-    takeBack(gone, added.length);
-    basis = counted();
-    recalculate();
-    render('adjust');
-    showProblem(error.code === 'no_songs' ? error.message : TEXTS.songFailed(song(id).title), () => listen(id));
+    showPending();
+    working.update(workingText());
+    announce(`들은 곡으로 기록했어요: ${songName(id)}.${pending.length > 1 ? ` ${TEXTS.recordedMore(pending.length)}` : ''}`);
+    quiet = setTimeout(() => void refresh(), PRESS_QUIET_MS);
   }
 
   function showDetails(id: string): void {
@@ -660,12 +736,12 @@ export function startApp(root: HTMLElement, api: Api): void {
   function clearHistory(): void {
     const adjusted = hasFeedback(feedback);
     const imported = (link?.listens.length ?? 0) > 0;
-    if (!history.length && !adjusted && !imported) return showNotice('지울 기록이 없어요.', '닫기');
-    const before = { history, feedback, link };
+    if (!recorded().length && !adjusted && !imported) return showNotice('지울 기록이 없어요.', '닫기');
+    const before = { base, pending, feedback, link };
     feedback = NO_FEEDBACK;
     // The connection stays; only its imported listens go, like the listens pressed here.
     if (link) link = emptied(link);
-    setHistory([]);
+    setHistory([], []);
     offerUndo(adjusted ? TEXTS.clearedAll : TEXTS.cleared, () => {
       // Songs picked and adjustments made after the reset stay, on top of the restored ones.
       feedback = {
@@ -674,7 +750,9 @@ export function startApp(root: HTMLElement, api: Api): void {
       };
       // The imported listens come back only while the same account is still connected.
       if (link && before.link && link.platform === before.link.platform && link.user === before.link.user) link = before.link;
-      setHistory(history.reduce(appendListen, before.history));
+      // Songs that were still waiting when the history was cleared wait again, and all later ones with them: their order stays.
+      if (before.pending.length) setHistory(before.base, [...before.pending, ...base.map((id) => ({ id, wasRemoved: false })), ...pending]);
+      else setHistory(base.reduce(appendListen, before.base), pending);
       announce(`기록을 되돌렸어요. ${summary()}`);
     });
     announce(`${adjusted ? TEXTS.clearedAll : TEXTS.cleared} 5초 안에 되돌릴 수 있어요.`);
@@ -693,7 +771,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   function moveRec(id: string, step: -1 | 1): void {
     const order = results?.new.recommendations.map((r) => r.id) ?? [];
     // The latest listen is kept with the move: until the next listen the two songs keep the ranks given here.
-    const next = moveSong(feedback, order, id, step, Date.now(), basis.at(-1) ?? null);
+    const next = moveSong(feedback, order, id, step, Date.now(), basis().at(-1) ?? null);
     if (next === feedback) return;
     adjust(next);
     const rank = results?.new.recommendations.find((r) => r.id === id)?.rank;
@@ -715,15 +793,14 @@ export function startApp(root: HTMLElement, api: Api): void {
     announce(`${TEXTS.removed(song(id).title)} 5초 안에 되돌릴 수 있어요. ${summary()}`);
   }
 
-  function setHistory(next: string[]): void {
-    history = next;
-    basis = counted();
-    unconfirmed = [];
+  function setHistory(nextBase: string[], nextPending: Press[]): void {
+    base = nextBase;
+    pending = nextPending;
     resetView();
     persist();
     recalculate();
     render('adjust');
-    void refreshQuietly();
+    void refresh();
   }
 
   /** After an import or a disconnect: the listens that count changed, so the results and the pool follow. */
@@ -737,12 +814,11 @@ export function startApp(root: HTMLElement, api: Api): void {
       render(null);
       return;
     }
-    unconfirmed = [];
-    basis = counted();
+    // Songs that are still waiting go on waiting; the new request covers them.
     resetView();
     recalculate();
     render('adjust');
-    void refreshQuietly();
+    void refresh();
   }
 
   function resetView(): void {
@@ -764,7 +840,7 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   function recalculate(): void {
     if (!profile || !recommender) return;
-    results = { new: recommender.recommend(profile, basis, settings, feedback), old: compare ? recommender.recommendOld(basis, feedback) : null };
+    results = { new: recommender.recommend(profile, basis(), settings, feedback), old: compare ? recommender.recommendOld(basis(), feedback) : null };
     // The details always belong to a song that is red right now.
     if (selected !== null && !isRecommended(selected)) {
       selected = null;
@@ -774,23 +850,23 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   let drawnSize = '';
 
-  /** motion null: the graph itself did not change. keepView: stay zoomed in. */
-  function render(motion: Motion | null, keepView = false): void {
+  /** motion null: the graph itself did not change. keepView: what happens to the zoom (tree.ts); 'zoom' for a listen. */
+  function render(motion: Motion | null, keepView: KeepView = false): void {
     if (!profile || !results) return;
     menu.update(profile.name, counted().length);
     connect.refresh();
     showPlatformInMenu(menu.el, profile.platform);
-    panel.update({ page, profile, history: basis, compare, formula, results, selected, settings, degraded });
+    panel.update({ page, profile, history: basis(), compare, formula, results, selected, settings, degraded });
     tree.select(selected);
     finalPick.update(results.new.recommendations.map((r) => recommender?.songs.get(r.id)).filter((s): s is NonNullable<typeof s> => !!s));
     // '내 음악 취향' below the cards: the same weights as the new formula (core/shares.ts).
-    if (recommender) finalPick.updateTaste(genreShares(profile, recommender.songs, basis, settings, results.new.tasteWeight));
+    if (recommender) finalPick.updateTaste(genreShares(profile, recommender.songs, basis(), settings, results.new.tasteWeight));
     paintBar(panel.player?.now ?? null);
     recapView.refresh();
     if (motion === null) return;
     const size = viewport();
     drawnSize = `${size.width}x${size.height}`;
-    lastScene = buildScene(shown()!, basis, size);
+    lastScene = buildScene(shown()!, basis(), size);
     tree.update(lastScene, motion, keepView);
     showGroups();
   }
@@ -899,7 +975,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function persist(): void {
-    const saved = save(storage, { profile, history, settings, feedback, link });
+    const saved = save(storage, { profile, history: recorded(), settings, feedback, link });
     if (!saved && canSave) showBlocked();
     canSave = saved;
   }
@@ -915,10 +991,9 @@ export function startApp(root: HTMLElement, api: Api): void {
     }
     const isFirst = profile === null;
     const changed = isFirst || JSON.stringify([tasteOf(profile!), counted()]) !== JSON.stringify([tasteOf(latest.profile), listensOf(latest.history, latest.link)]);
-    ({ profile, history, settings, feedback } = latest);
+    ({ profile, settings, feedback } = latest);
     link = latest.link ?? null;
-    basis = counted();
-    unconfirmed = [];
+    adoptHistory(latest.history);
     if (isFirst) {
       closeSignup();
       void boot('none', null);
@@ -927,8 +1002,25 @@ export function startApp(root: HTMLElement, api: Api): void {
     // Questions that are open here stay open; their answers replace only the profile.
     recalculate();
     render('adjust');
-    if (changed) void refreshQuietly();
+    if (changed) void refresh();
+    else showPending();
   });
+
+  /**
+   * Takes over the listens of another tab. What this tab still waits for goes on waiting as long as it is in there,
+   * and so does everything after it; a song that is not there any more was cleared or taken back.
+   */
+  function adoptHistory(history: string[]): void {
+    const mine = recorded();
+    const settled = mine.slice(0, Math.max(0, mine.length - pending.length));
+    const times = (list: string[], id: string) => list.filter((other) => other === id).length;
+    // An earlier listen to the same song is not the one that waits.
+    const places = pending.filter(({ id }) => times(history, id) > times(settled, id)).map(({ id }) => history.lastIndexOf(id));
+    const from = Math.min(history.length, ...places);
+    const waiting = pending;
+    base = history.slice(0, from);
+    pending = history.slice(from).map((id) => waiting.find((p) => p.id === id) ?? { id, wasRemoved: false });
+  }
 
   function showBlocked(): void {
     showNotice('이 브라우저에서는 저장할 수 없어요. 새로고침하면 처음부터 시작해요.', '닫기');
@@ -941,7 +1033,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   if (profile) {
     if (loaded.migrated) persist();
     void boot('none', null);
-  } else openSignup(null, history.length ? `전에 들은 기록 ${history.length}개를 이어서 쓸게요. 이름과 취향만 알려 주세요.` : undefined);
+  } else openSignup(null, base.length ? `전에 들은 기록 ${base.length}개를 이어서 쓸게요. 이름과 취향만 알려 주세요.` : undefined);
   if (loaded.status === 'blocked') showBlocked();
   const message = MESSAGES[loaded.status];
   if (message) {

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PoolResponse } from '../src/api/types';
 import type { Dataset } from '../src/core/types';
 import data from './fixtures/songs.json';
-import { $, all, card, fakeApi, flush, looks, press, save, start, stored } from './ui-stub';
+import { $, all, card, fakeApi, looks, press, save, settle, start, stored } from './ui-stub';
 
 const dataset = data as unknown as Dataset;
 const pool: PoolResponse = {
@@ -27,7 +27,7 @@ describe('with the real calculation', () => {
     const first = all('.recs .rec-row')[0]!.dataset.id!;
     const grey = all('.card[data-look="song"]').find((c) => c.dataset.key !== first)!.dataset.key!;
     press(card(grey));
-    await flush();
+    await settle();
     expect(stored().history).toEqual([grey]);
     expect(all('.card[data-latest]').map((c) => c.dataset.key)).toEqual([grey]);
     expect(looks('rec')).toHaveLength(5);

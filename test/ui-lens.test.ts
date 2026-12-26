@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ME } from '../src/core/types';
 import { boxOf, LENS_DISTORTION, LENS_GROWTH, LENS_NAMES, LENS_RADIUS, lensPoint, overlaps, pickNames, type NameCandidate } from '../src/ui/lens';
 import { HOME_SHARE } from '../src/ui/tree';
-import { $, all, byText, card, press, S, startSignedUp, stored, wait } from './ui-stub';
+import { $, all, byText, card, S, startSignedUp, stored, wait } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/index')>()),
@@ -173,12 +173,13 @@ describe('the graph with the mouse', () => {
     expect($('svg.tree').hasAttribute('data-zoomed')).toBe(false);
   });
 
-  it('a new scene brings the 75% view back after a manual zoom', async () => {
+  it('another formula brings the 75% view back after a manual zoom', async () => {
     await startSignedUp([], false);
     $('svg.tree').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -500, clientX: 300, clientY: 300 }));
     expect(zoomOf().k).toBeGreaterThan(1 / HOME_SHARE);
-    // A press on a grey song changes the scene.
-    press(card(S.s07));
+    // A listen keeps the ratio (ui-keep-zoom.test.ts); another formula does not.
+    byText('옛 공식과 비교').click();
+    byText('옛 공식').click();
     await wait(3000);
     expect(zoomOf().k).toBeCloseTo(1 / HOME_SHARE);
     expect($('svg.tree').hasAttribute('data-zoomed')).toBe(false);

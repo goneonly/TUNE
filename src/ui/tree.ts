@@ -15,6 +15,12 @@ import { createGroupLayer } from './groups';
 export type Look = Role;
 /** listen = the full sequence of docs 6.5, grow = the same out of ME after signing up, adjust = a quick 250ms move, none = straight to the end. */
 export type Motion = 'listen' | 'grow' | 'adjust' | 'none';
+/**
+ * What a new scene does to the zoom. false: back to the home view. true: the view stays as it is.
+ * 'zoom' (a listen): the ratio the person asked for stays; while the view follows the mouse it goes on doing so,
+ * otherwise the latest song keeps its place on the screen.
+ */
+export type KeepView = boolean | 'zoom';
 
 export interface TreeOptions {
   song: (id: string) => SongBrief;
@@ -76,6 +82,7 @@ const PRESS_SLOP = { mouse: 5, touch: 10 };
 /** A second press this soon and this close to the first is the other half of a double click. */
 const DOUBLE_CLICK_MS = 500;
 const DOUBLE_CLICK_SLOP = 24;
+const NEXT_SONG_SLOP = 8;
 /** The songs are small, so a press or a pointer this close to one, in px, belongs to it. */
 const REACH = 12;
 /** So close that it beats a name lying there. */
@@ -131,6 +138,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   const cards = new Map<string, Card>();
   let edges: Edge[] = [];
   let scene: Scene = { nodes: [], width: 0, height: 0 };
+  /** Counts the scenes that were drawn. */
+  let scenes = 0;
   let view: ZoomTransform = zoomIdentity;
   /** Size of the songs. Follows the zoom, but glides back when a new scene resets the zoom. */
   let grown = 1;
@@ -142,11 +151,16 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   let current: string | null = null;
   let selected: string | null = null;
   let hovered: Card | null = null;
-  /** The song that was pressed and whose recommendations are still on their way. */
-  let pendingId: string | null = null;
+  /** The songs that were pressed and whose recommendations are still on their way. */
+  let pendingIds: ReadonlySet<string> = new Set();
   /** The view glides with the mouse until the person zooms or drags; `followK` is the zoom it keeps meanwhile. */
   let follow = true;
   let followK = HOME_ZOOM;
+  /**
+   * What the person last asked for, for the next listen: following at `followK`, or a ratio of their own. `follow` and `goal` can
+   * differ from it for a while: bringing a song into view, or a click with an unsteady hand, stops the view without being a wish.
+   */
+  let wish = { follow: true, k: HOME_ZOOM };
   /** The mouse (not a finger or a pen) is the pointer; only then the view follows and the lens works. */
   let mouse = false;
   /** The lens: where it is on the canvas, and how strong (0..1, fades in and out). */
@@ -212,7 +226,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       'data-taste': node.taste,
       'data-heard': node.heard,
       'data-latest': node.latest,
-      'data-pending': node.id === pendingId,
+      'data-pending': pendingIds.has(node.id),
       'aria-hidden': card.leaving ? 'true' : null,
       role: 'treeitem',
       'aria-level': node.depth + 1,
@@ -233,18 +247,20 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   /** Everything a song is at the moment, most important first. */
   function statesOf({ node, look }: Card): string[] {
     const why = reason(node.id);
+    const isPending = pendingIds.has(node.id);
+    const isLatest = node.latest && !pendingIds.size;
     return [
       ...(look === 'rec' ? [`추천 ${node.rank}위`] : []),
-      ...(node.latest ? ['방금 들은 곡'] : node.heard ? ['전에 들은 곡'] : []),
+      ...(isPending ? ['들은 곡으로 기록했고 주변의 노래를 찾는 중'] : isLatest ? ['방금 들은 곡'] : node.heard ? ['전에 들은 곡'] : []),
       ...(why ? [`취향 곡: ${why}`] : []),
-      ...(look !== 'rec' && !node.heard ? ['아직 듣지 않은 곡'] : []),
+      ...(look !== 'rec' && !node.heard && !isPending ? ['아직 듣지 않은 곡'] : []),
     ];
   }
 
   function describe(card: Card): string {
     if (card.look === 'me') return `${name()}, 나. 누르면 내 취향 요약을 봅니다.`;
     const { title, artist } = song(card.node.id);
-    const effect = card.look === 'rec' ? ' 누르면 점수 내역을 봅니다.' : card.node.latest ? '' : ' 누르면 들은 곡으로 기록합니다.';
+    const effect = card.look === 'rec' ? ' 누르면 점수 내역을 봅니다.' : (card.node.latest && !pendingIds.size) || pendingIds.has(card.node.id) ? '' : ' 누르면 들은 곡으로 기록합니다.';
     return `${title}, ${artist}. ${statesOf(card).join('. ')}.${effect}`;
   }
 
@@ -349,8 +365,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
 
   // ---- Changing scenes --------------------------------------------------
 
-  /** `keepView` keeps the zoom; otherwise the whole tree comes into view. */
-  function update(next: Scene, motion: Motion, keepView = false): void {
+  function update(next: Scene, motion: Motion, keepView: KeepView = false): void {
     const mode: Motion = prefersStill() || document.hidden || (!cards.size && motion !== 'grow') ? 'none' : motion;
     const unfolds = mode === 'listen' || mode === 'grow';
     const hadFocus = frame.contains(document.activeElement);
@@ -359,10 +374,12 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     setHovered(null);
     grownFrom = grown;
     scene = next;
+    scenes++;
     const { width, height } = next;
     setAttrs(canvas, { width, height, role: 'tree', 'aria-label': '추천 그래프. 방향키로 이동하고 Enter로 누릅니다.' });
     zoomer.extent([[0, 0], [width, height]]).translateExtent([[0, 0], [width, height]]);
-    if (!keepView) resetView();
+    if (keepView === 'zoom') keepZoom();
+    else if (!keepView) resetView();
 
     const nodes = new Map(next.nodes.map((n) => [n.id, n]));
     const depth = Math.max(1, ...next.nodes.map((n) => n.depth));
@@ -414,7 +431,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
 
     if (!current || !nodes.has(current) || !cards.get(current) || !live(cards.get(current)!)) current = ME;
     updateTabStop();
-    if (hadFocus && !nodes.has(focusedKey() ?? '')) focus(current);
+    if (hadFocus && !nodes.has(focusedKey() ?? '')) focus(current, keepView !== 'zoom');
 
     duration = unfolds ? RED_END : ADJUST_END;
     if (mode === 'none') return finish();
@@ -534,20 +551,28 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       return !isNarrow() || (e as TouchEvent).touches.length > 1;
     })
     .on('zoom', (e: { transform: ZoomTransform; sourceEvent: unknown }) => {
+      const before = view.k;
       view = e.transform;
       showZoom();
       if (resetting) return;
       // The wheel, a drag and a pinch are the person's own: the view stays where they put it.
-      if (e.sourceEvent) {
+      // Right after the wheel, d3 gives the steps of a + or − that event too; it counts once.
+      if (e.sourceEvent && e.sourceEvent !== counted) {
+        counted = e.sourceEvent;
+        surface.interrupt();
         goal = view.k;
         follow = false;
+        // While `down` is set the pointer has hardly moved: that is still a press, not a drag.
+        if (!down || view.k !== before) wish = { follow, k: goal };
       }
       moved = true;
       if (!clock) grown = growth(view.k);
       hideTooltip();
       place();
     })
-    .on('end', () => {
+    .on('end', (e: { sourceEvent: Event | null }) => {
+      // The press of a button or finger stops a zoom that is still running. If it was no drag, the zoom goes on to the ratio asked for.
+      if (e.sourceEvent && e.sourceEvent.type !== 'wheel' && Math.abs(view.k - wish.k) > 0.001) resume();
       // A plain click is a gesture too, but it changes nothing.
       if (!moved) return;
       moved = false;
@@ -557,6 +582,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     });
   const surface = select(canvas).call(zoomer).on('dblclick.zoom', null);
   let resetting = false;
+  /** The last event of the person that changed the view. */
+  let counted: unknown = null;
   /** The view changed since the names were last arranged. */
   let moved = false;
 
@@ -575,15 +602,46 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     resetting = false;
   }
 
+  /** Changes the view under a new scene: the songs keep their place on the screen and glide from there. */
+  function changeView(next: ZoomTransform): void {
+    for (const card of cards.values()) [card.x, card.y] = next.invert(view.apply([card.x, card.y]));
+    // A zoom that is still running ends here; its names must not be arranged for the old scene.
+    moved = false;
+    setView(next);
+  }
+
   function resetView(): void {
-    const home = homeView(HOME_ZOOM);
-    // Songs keep their place on the screen and glide from there.
-    for (const card of cards.values()) [card.x, card.y] = home.invert(view.apply([card.x, card.y]));
     follow = true;
     followK = HOME_ZOOM;
-    setView(home);
-    moved = false;
     goal = HOME_ZOOM;
+    wish = { follow, k: goal };
+    changeView(homeView(HOME_ZOOM));
+  }
+
+  /** The new scene of a listen: the ratio stays what the person asked for, also when the zoom was still on its way there. */
+  function keepZoom(): void {
+    follow = wish.follow;
+    goal = wish.k;
+    changeView(follow ? followTarget() : latestView(goal));
+  }
+
+  /** The view at zoom k in which the latest song of the new scene is where it was on the screen, or well inside if it was not visible. */
+  function latestView(k: number): ZoomTransform {
+    const { width, height } = scene;
+    const within = (x: number, y: number) => zoomIdentity.translate(clamp(x, width * (1 - k), 0), clamp(y, height * (1 - k), 0)).scale(k);
+    const [cx, cy] = view.invert([width / 2, height / 2]);
+    const same = within(width / 2 - k * cx, height / 2 - k * cy);
+    const node = scene.nodes.find((n) => n.latest);
+    if (!node) return same;
+    const card = cards.get(node.id);
+    if (card) {
+      const [x, y] = view.apply([card.x, card.y]);
+      if (x >= 0 && y >= 0 && x <= width && y <= height) return within(x - k * node.x, y - k * node.y);
+      // A listen that was taken back leaves the graph as it was, so the view stays too.
+      if (card.node.latest && Math.hypot(card.node.x - node.x, card.node.y - node.y) < 0.5) return same;
+    }
+    const [dx, dy] = inward(node, same);
+    return within(same.x + dx, same.y + dy);
   }
 
   /** Where the view wants to be: the mouse at the left edge shows the left edge, in the middle the middle. Without the mouse, the home view. */
@@ -607,6 +665,12 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     goal = Math.min(MAX_ZOOM, Math.max(1, k));
     if (goal === 1) moveView().call(zoomer.transform, zoomIdentity);
     else moveView().call(zoomer.scaleTo, goal);
+    wish = { follow, k: goal };
+  };
+  const resume = () => {
+    ({ follow, k: goal } = wish);
+    if (follow) wake();
+    else zoomTo(goal);
   };
   const zoomIn = zoomButton('+', '확대', () => { follow = false; zoomTo(goal * ZOOM_STEP); });
   const zoomOut = zoomButton('−', '축소', () => { follow = false; zoomTo(goal / ZOOM_STEP < 1.05 ? 1 : goal / ZOOM_STEP); });
@@ -615,6 +679,9 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     follow = true;
     followK = 1;
     goal = 1;
+    wish = { follow, k: goal };
+    // A + or − that has only just begun would go on otherwise.
+    surface.interrupt();
     wake();
   });
   const controls = h('div', { class: 'zoom', role: 'group', 'aria-label': '그래프 확대와 축소' }, zoomIn, zoomOut, zoomAll);
@@ -626,15 +693,24 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     for (const button of [zoomOut, zoomAll]) setAttrs(button, { 'aria-disabled': k <= 1 ? 'true' : null });
   }
 
+  /** How far a view has to move, in px on the screen, so that a song at its final place is well inside it. */
+  function inward(node: SceneNode, at: ZoomTransform): [number, number] {
+    const [x, y] = at.apply([node.x, node.y]);
+    const margin = Math.min(70, scene.width / 5, scene.height / 5);
+    return [
+      Math.max(0, margin - x) - Math.max(0, x - (scene.width - margin)),
+      Math.max(0, margin - y) - Math.max(0, y - (scene.height - margin)),
+    ];
+  }
+
   /** Moves the zoomed view so that a song, at its final place, is well inside it. */
   function reveal(node: SceneNode): void {
     if (view.k === 1) return;
-    const [x, y] = view.apply([node.x, node.y]);
-    const margin = Math.min(70, scene.width / 5, scene.height / 5);
-    const dx = Math.max(0, margin - x) - Math.max(0, x - (scene.width - margin));
-    const dy = Math.max(0, margin - y) - Math.max(0, y - (scene.height - margin));
+    const [dx, dy] = inward(node, view);
     if (!dx && !dy) return;
     goal = view.k;
+    // A ratio of the person's own ends here; a view that followed goes on following after the next listen.
+    if (!wish.follow) wish = { follow: false, k: goal };
     follow = false;
     surface.interrupt().call(zoomer.translateBy, dx / view.k, dy / view.k);
   }
@@ -659,13 +735,15 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   /** True while the program, not the person, moves the focus: no tooltip then. */
   let quietFocus = false;
 
-  function focus(key: string | null): void {
+  /** `show` false: the view and the page stay where they are. */
+  function focus(key: string | null, show = true): void {
     const card = key === null ? undefined : cards.get(key);
     if (!card || !live(card)) return;
     current = key;
     updateTabStop();
-    reveal(card.node);
+    if (show) reveal(card.node);
     card.el.focus({ preventScroll: true });
+    if (!show) return;
     // In narrow windows the page scrolls.
     const y = view.applyY(card.node.y);
     const half = sizeOf(card).height / 2 + 24;
@@ -748,12 +826,15 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
 
   // The screen can change between the two halves of a double click (a new tree, a closed notice or
   // search list), so the second half must not count for whatever is under the pointer by then.
-  let last = { time: -Infinity, x: 0, y: 0 };
+  // While the graph has not changed since the first half, a mouse press a little further on is aimed at another song.
+  let last = { time: -Infinity, x: 0, y: 0, scene: -1 };
   let repeated = false;
   window.addEventListener('pointerdown', (e) => {
     const time = performance.now();
-    repeated = time - last.time < DOUBLE_CLICK_MS && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= DOUBLE_CLICK_SLOP;
-    last = { time, x: e.clientX, y: e.clientY };
+    const onGraph = e.target instanceof Node && canvas.contains(e.target);
+    const slop = onGraph && e.pointerType === 'mouse' && last.scene === scenes ? NEXT_SONG_SLOP : DOUBLE_CLICK_SLOP;
+    repeated = time - last.time < DOUBLE_CLICK_MS && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= slop;
+    last = { time, x: e.clientX, y: e.clientY, scene: onGraph ? scenes : -1 };
   }, { capture: true });
 
   canvas.addEventListener('pointerdown', (e) => {
@@ -855,8 +936,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     let panned = false;
 
     const wantLens = mouse && pointer !== null && !keyboardOff && !clock && !dragging;
-    // The mouse is on a song, or slowed down in the lens: the view does not glide under it.
-    const hold = held && wantLens && (hovered !== null || settled);
+    // The mouse is on a song, or slowed down in the lens: the view does not glide under it. A ratio that was asked for still comes.
+    const hold = held && wantLens && (hovered !== null || settled) && view.k === followK;
     const goalStrength = wantLens ? 1 : 0;
     if (strength !== goalStrength) {
       strength = still ? goalStrength : clamp(strength + (goalStrength > strength ? dt : -dt) / LENS_FADE_MS, 0, 1);
@@ -1005,10 +1086,16 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       cards.forEach(markSelected);
       markPaths();
     },
-    /** Marks the song whose recommendations are being looked for: its outline pulses. null ends it. */
-    pending(id: string | null): void {
-      pendingId = id;
-      for (const card of cards.values()) setAttrs(card.el, { 'data-pending': card.node.id === id });
+    /** Marks exactly these songs as pressed while their recommendations are being looked for: their outlines pulse. */
+    pending(ids: ReadonlySet<string>): void {
+      const before = pendingIds;
+      pendingIds = new Set(ids);
+      for (const card of cards.values()) {
+        const { id } = card.node;
+        // The song that was the latest one is an earlier listen while newer ones wait.
+        if (before.has(id) !== pendingIds.has(id) || card.node.latest) setAttrs(card.el, { 'data-pending': pendingIds.has(id), 'aria-label': describe(card) });
+      }
+      if (hovered && !tooltip.hidden) showTooltip(hovered);
     },
     /** Brings a song into view when the tree is zoomed in. */
     reveal(id: string): void {

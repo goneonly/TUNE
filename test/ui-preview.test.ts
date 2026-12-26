@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreviewResponse } from '../src/api/types';
 import { createPreviewPlayer, PREVIEW_TEXTS } from '../src/ui/preview';
 import type { AudioLike, PreviewNow, PreviewOptions } from '../src/ui/preview';
-import { $, all, byText, card, fakeApi, flush, IDS, lastRecommender, press, S, startSignedUp, stored } from './ui-stub';
+import { $, all, byText, card, fakeApi, flush, IDS, lastRecommender, press, S, settle, startSignedUp, stored } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/index')>()),
@@ -296,7 +296,7 @@ describe('preview in the app', () => {
     press(card(S.s00));
     await flush();
     press(byText('이 곡 들었어요'));
-    await flush();
+    await settle();
     expect(stored().history).toEqual([S.s00]);
     expect(plays().map((b) => b.dataset.id)).not.toContain(S.s00);
     expect(audio.playing).toBe(false);

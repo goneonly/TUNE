@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ME } from '../src/core/types';
 import { STORAGE_KEY } from '../src/ui/storage';
-import { $, all, byText, card, EVIL, fakeApi, flush, IDS, lastRecommender, looks, poolFor, press, PROFILE, S, save, start, startSignedUp, stored } from './ui-stub';
+import { $, all, byText, card, EVIL, fakeApi, IDS, lastRecommender, looks, poolFor, press, PROFILE, S, save, settle, start, startSignedUp, stored, wait } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/index')>()),
@@ -12,11 +12,11 @@ vi.mock('../src/core/index', async (importOriginal) => ({
 /** Presses and lets the pool of a listen arrive. */
 const tap = async (el: Element) => {
   press(el);
-  await flush();
+  await settle();
 };
 const click = async (el: HTMLElement) => {
   el.click();
-  await flush();
+  await settle();
 };
 const openMenu = async (item: string) => { $('.avatar').click(); await click(byText(item)); };
 const rows = () => all('.recommendations > .recs .rec-row').map((b) => b.dataset.id);
@@ -75,6 +75,7 @@ describe('pressing songs', () => {
   });
 
   it('the weight of the taste falls with every listen, but not below 20%', async () => {
+    vi.useFakeTimers();
     await startSignedUp();
     const weights = [$('.balance b').textContent];
     for (const id of [S.s07, S.s08, S.s09, S.s10, S.s11, S.s12]) {
@@ -97,7 +98,7 @@ describe('pressing songs', () => {
     expect(looks('rec')).not.toContain(S.s05);
     await tap(card(S.s05));
     expect(stored().history).toEqual([S.s07, S.s01, S.s05]);
-    vi.advanceTimersByTime(2000);
+    await wait(2000);
     expect(looks('rec').sort()).toEqual([S.s00, S.s02, S.s03, S.s04, S.s06]);
   });
 
@@ -220,13 +221,15 @@ describe('the drawing', () => {
     expect($('.tooltip').hidden).toBe(false);
   });
 
-  it('a slider keeps the zoom, a new listen shows the whole graph again', async () => {
+  it('a slider and a new listen keep the zoom, clearing the history does not', async () => {
     await startSignedUp();
     $('svg.tree').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -500, clientX: 300, clientY: 300 }));
     expect($('svg.tree').hasAttribute('data-zoomed')).toBe(true);
     slide('lambda', '0.4');
     expect($('svg.tree').hasAttribute('data-zoomed')).toBe(true);
     await tap(card(S.s09));
+    expect($('svg.tree').hasAttribute('data-zoomed')).toBe(true);
+    await openMenu('기록 지우기');
     expect($('svg.tree').hasAttribute('data-zoomed')).toBe(false);
   });
 });

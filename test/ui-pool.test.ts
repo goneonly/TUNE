@@ -2,9 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SongBrief } from '../src/api/types';
 import { ME } from '../src/core/types';
-import { TEXTS, WORKING_DELAY_MS, WORKING_LONG_MS } from '../src/ui/app';
+import { PRESS_QUIET_MS, TEXTS, WORKING_DELAY_MS, WORKING_LONG_MS } from '../src/ui/app';
 import { control } from './ui-recommender';
-import { $, all, BTS, byText, card, fakeApi, flush, IDS, lastRecommender, looks, offline, poolFor, PROFILE, press, S, save, song, songId, start, startSignedUp, stored, wait } from './ui-stub';
+import { $, all, BTS, byText, card, fakeApi, flush, IDS, lastRecommender, looks, offline, poolFor, PROFILE, press, S, save, settle, song, songId, start, startSignedUp, stored, wait } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/index')>()),
@@ -113,6 +113,7 @@ describe('listening (design doc 7.2)', () => {
     expect(rows()).toEqual(before);
     expect(looks('rec').sort()).toEqual(IDS.slice(0, 5).sort());
     expect(lastRecommender().recommend).toHaveBeenCalledTimes(1);
+    await settle();
     api.open('pool')[0]!.resolve();
     await flush();
     expect(lastRecommender().recommend).toHaveBeenCalledTimes(1);
@@ -122,11 +123,12 @@ describe('listening (design doc 7.2)', () => {
     expect(all('.card[data-latest]').map((c) => c.dataset.key)).toEqual([S.s07]);
   });
 
-  it('does not show a notice when the answer comes within 0.3 seconds', async () => {
+  it('does not show a notice when the answer comes within 0.3 seconds after asking', async () => {
     vi.useFakeTimers();
     const api = await startSignedUp();
     api.hold.add('pool');
     press(card(S.s07));
+    await settle();
     await wait(WORKING_DELAY_MS - 10);
     expect(working().hidden).toBe(true);
     api.open('pool')[0]!.resolve();
@@ -139,6 +141,7 @@ describe('listening (design doc 7.2)', () => {
     const api = await startSignedUp();
     api.hold.add('pool');
     press(card(S.s07));
+    await wait(PRESS_QUIET_MS);
     expect(working().hidden).toBe(true);
     await wait(WORKING_DELAY_MS);
     expect(working().hidden).toBe(false);
@@ -158,7 +161,9 @@ describe('listening (design doc 7.2)', () => {
     const api = await startSignedUp();
     api.hold.add('pool');
     press(card(S.s07));
+    await settle();
     press(card(S.s08));
+    await settle();
     const [, first, second] = api.of('pool');
     expect(first!.signal.aborted).toBe(true);
     expect(second!.signal.aborted).toBe(false);
@@ -175,7 +180,9 @@ describe('listening (design doc 7.2)', () => {
     api.hold.add('pool');
     api.ignoreAbort = true;
     press(card(S.s07));
+    await settle();
     press(card(S.s08));
+    await settle();
     const [, first, second] = api.of('pool');
     // The newer answer has one song less around: s13 is gone. The older one still has it.
     second!.resolve({ ...poolFor({ taste: PROFILE, history: [] }), songs: poolFor({ taste: PROFILE, history: [] }).songs.slice(0, 13), edges: [] });
@@ -207,7 +214,7 @@ describe('listening (design doc 7.2)', () => {
     input.dispatchEvent(new Event('input'));
     await wait(100);
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await wait(10);
+    await settle();
     expect(stored().history).toEqual([NEW]);
     expect(api.of('pool').at(-1)!.args[0]).toMatchObject({ history: [NEW] });
     expect(card(NEW)).not.toBeNull();
@@ -236,6 +243,7 @@ describe('when the server fails (design doc 7.3)', () => {
     const api = await startSignedUp();
     api.hold.add('pool');
     press(card(S.s07));
+    await settle();
     api.open('pool')[0]!.reject(offline);
     await flush();
     expect(stored().history).toEqual([S.s07]);
@@ -265,6 +273,7 @@ describe('when the server fails (design doc 7.3)', () => {
     await wait(100);
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(stored().history).toEqual([S.s05, NEW]);
+    await settle();
     api.open('pool')[0]!.reject(offline);
     await flush();
     expect(stored().history).toEqual([S.s05]);
@@ -323,11 +332,11 @@ describe('when the server fails (design doc 7.3)', () => {
 
 async function tapSong(id: string) {
   press(card(id));
-  await flush();
+  await settle();
 }
 async function click(el: HTMLElement) {
   el.click();
-  await flush();
+  await settle();
 }
 
 describe('other reasons to ask again', () => {
@@ -392,7 +401,7 @@ describe('graph nodes that come and go (design doc 7.6)', () => {
       return { ...pool, songs: [...pool.songs.slice(0, 12), song(fresh, '새 노래')], edges: [], listenCounts: { ...pool.listenCounts, [fresh]: 3 } };
     };
     press(card(S.s07));
-    await flush();
+    await settle();
     // Mid-way: s13 is on its way out.
     await wait(300);
     const leaving = card(S.s13);

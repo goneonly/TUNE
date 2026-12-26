@@ -4,7 +4,7 @@ import type {
   Api, ArtistBrief, ArtistsResponse, PoolRequest, PoolResponse, SearchMode, SearchResponse, SongBrief,
 } from '../src/api/types';
 import type { Song } from '../src/core/types';
-import { startApp } from '../src/ui/app';
+import { PRESS_QUIET_MS, startApp } from '../src/ui/app';
 import type { Profile } from '../src/ui/profile';
 import { STORAGE_KEY } from '../src/ui/storage';
 import { lastRecommender, made } from './ui-recommender';
@@ -139,6 +139,17 @@ export async function flush(): Promise<void> {
 /** Advances fake time, letting promises run in between. */
 export async function wait(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
+  await flush();
+}
+/**
+ * Lets the pool of a listen arrive: after a press the app waits a short quiet time before it asks (PRESS_QUIET_MS).
+ * Returns at once when nothing is being looked for.
+ */
+export async function settle(): Promise<void> {
+  await flush();
+  if (!document.querySelector('.recommendations[data-busy]')) return;
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(PRESS_QUIET_MS);
+  else await new Promise((resolve) => setTimeout(resolve, PRESS_QUIET_MS + 20));
   await flush();
 }
 

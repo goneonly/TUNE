@@ -171,7 +171,8 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .dots i:nth-child(2) { animation-delay: .15s; }
 .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
-@keyframes blink { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .15; } }
+/* Songs pressed one after the other blink out of step, so a ring must stay visible at its faintest too. */
+@keyframes blink { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .5; } }
 .card[data-pending] .ring { stroke: var(--ink); stroke-width: 2.5; animation: blink 1s ease-in-out infinite; }
 .card[data-ghost] { pointer-events: none; }
 .recommendations[data-busy] .recs, .recommendations[data-busy] .balance { opacity: .5; transition: opacity .2s; }

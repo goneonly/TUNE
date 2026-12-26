@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, ME, type Feedback, type Result } from '../src/core/types';
 import { createPanel } from '../src/ui/panel';
-import { $, all, byText, card, flush, IDS, lastRecommender, press, PROFILE, S, save, start, startSignedUp } from './ui-stub';
+import { $, all, byText, card, flush, IDS, lastRecommender, press, PROFILE, S, save, settle, start, startSignedUp } from './ui-stub';
 import { STORAGE_KEY } from '../src/ui/storage';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
@@ -170,7 +170,7 @@ describe('빼기 and 되돌리기', () => {
     tool(S.s00, 'remove').click();
     tool(S.s02, 'up').click();
     press(card(S.s09));
-    await flush();
+    await settle();
     const sent = JSON.stringify(api.calls.map((c) => c.args));
     expect(sent).not.toContain('moves');
     expect(api.of('pool').at(-1)!.args[0]).toEqual({ taste: expect.anything(), history: [S.s07, S.s09], removed: [S.s00] });
