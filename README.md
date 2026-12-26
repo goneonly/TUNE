@@ -86,6 +86,7 @@ npm run dev      # 서버와 화면을 함께 띄움 → http://127.0.0.1:5173
 | [실시간 추천 설계](docs/2026-12-26-live-catalog-design.md) | 서버, 캐시, 피드백 계산 (가장 최신) |
 | [처음 설계](docs/2026-12-25-tune-design.md) | 추천 공식과 그래프 |
 | [가입과 취향 설계](docs/2026-12-25-onboarding-taste-design.md) | 가입 흐름 |
+| [다른 환경 확인](docs/env-check.md) | 브라우저·휴대폰·스크린리더 확인표와 결과 |
 | [백로그](docs/backlog.md) | 남은 일 |
 | [작업 로그](docs/2026-12-26-work-log.md) | 진행 기록과 인수인계 |
 
