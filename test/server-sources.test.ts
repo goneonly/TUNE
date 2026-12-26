@@ -132,3 +132,30 @@ describe('sources: answers of the wrong shape', () => {
     expect(escapeLucene('AC/DC (live) + "x"')).toBe('AC\\/DC \\(live\\) \\+ \\"x\\"');
   });
 });
+
+describe('sources: album tags and performers of ④', () => {
+  it('④ reads the album\'s tags and the artists who played on the recording', async () => {
+    const song = '00000000-0000-4000-8000-000000000001';
+    const lead = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const member = (n: number) => `aaaaaaaa-0000-4000-8000-00000000000${n}`;
+    const t = sourcesAnswering({
+      [song]: {
+        recording: {
+          name: 'Song', rels: [
+            { artist_mbid: lead, artist_name: 'Lead', type: 'vocal' },
+            { artist_mbid: member(2), artist_name: 'Two', type: 'instrument' },
+            { artist_mbid: member(2), artist_name: 'Two', type: 'vocal' },
+            { artist_mbid: member(3), artist_name: 'Three', type: 'producer' },
+            { artist_mbid: 'nope', artist_name: 'Four', type: 'vocal' },
+            { artist_mbid: member(5), artist_name: 'Five', type: 'performer' },
+          ],
+        },
+        artist: { name: 'Lead', artists: [{ artist_mbid: lead, name: 'Lead' }] },
+        tag: { recording: [], artist: [], release_group: [{ tag: 'k-pop', count: 2 }, { tag: 5, count: 1 }] },
+      },
+    });
+    const found = await t.clock.until(t.sources.recordingMetadata([song], call));
+    expect(found.get(song)?.tag.release_group).toEqual([{ tag: 'k-pop', count: 2 }]);
+    expect(found.get(song)?.performers).toEqual([member(2), member(5)]);
+  });
+});

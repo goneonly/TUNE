@@ -76,7 +76,7 @@ export function createDeleteDialog(onDelete: () => void) {
   const confirm = h('button', { type: 'button', class: 'primary' }, '삭제');
   const el = h('dialog', { class: 'dialog', 'aria-labelledby': 'delete-title', 'aria-describedby': 'delete-text' },
     h('h2', { id: 'delete-title' }, '프로필을 삭제할까요?'),
-    h('p', { id: 'delete-text' }, '이름, 취향, 들은 기록, 계산 조절 값이 모두 지워지고 되돌릴 수 없어요.'),
+    h('p', { id: 'delete-text' }, '이름, 취향, 들은 기록(가져온 기록 포함), 연동한 사용자 이름, 계산 조절 값이 모두 지워지고 되돌릴 수 없어요.'),
     h('div', { class: 'dialog-buttons' }, cancel, confirm));
   const close = () => {
     if (typeof el.close === 'function') el.close();

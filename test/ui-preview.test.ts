@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreviewResponse } from '../src/api/types';
 import { createPreviewPlayer, PREVIEW_TEXTS } from '../src/ui/preview';
-import type { AudioLike } from '../src/ui/preview';
+import type { AudioLike, PreviewNow, PreviewOptions } from '../src/ui/preview';
 import { $, all, byText, card, fakeApi, flush, IDS, lastRecommender, press, S, startSignedUp, stored } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
@@ -41,7 +41,7 @@ class FakeAudio {
 
 const URL_OF = (id: string) => `https://audio-ssl.itunes.apple.com/${id}.m4a`;
 
-function setup(answer: (id: string) => PreviewResponse | Error = (id) => ({ previewUrl: URL_OF(id), trackUrl: `https://music.apple.com/${id}` })) {
+function setup(answer: (id: string) => PreviewResponse | Error = (id) => ({ previewUrl: URL_OF(id), trackUrl: `https://music.apple.com/${id}` }), extra: Partial<PreviewOptions> = {}) {
   const asked: string[] = [];
   const player = createPreviewPlayer({
     fetch: async (id) => {
@@ -52,6 +52,7 @@ function setup(answer: (id: string) => PreviewResponse | Error = (id) => ({ prev
     },
     title: (id) => `노래 ${id}`,
     createAudio: () => new FakeAudio() as unknown as AudioLike,
+    ...extra,
   });
   const a = player.button();
   const b = player.button();
@@ -180,6 +181,46 @@ describe('preview player', () => {
     expect(FakeAudio.made[0]!.playing).toBe(false);
   });
 
+  it('tells what plays: loading, playing with the seconds, then nothing', async () => {
+    const seen: (PreviewNow | null)[] = [];
+    const { a } = setup(undefined, { onChange: (now) => seen.push(now) });
+    a.click();
+    expect(seen[0]).toEqual({ id: 'a', state: 'loading', seconds: 0 });
+    await flush();
+    expect(seen.at(-1)).toMatchObject({ id: 'a', state: 'playing' });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(seen.at(-1)!.seconds).toBeGreaterThan(2.9);
+    expect(seen.at(-1)!.seconds).toBeLessThan(3.1);
+    await vi.advanceTimersByTimeAsync(7500);
+    expect(seen.at(-1)).toBeNull();
+    seen.forEach((now, i) => { if (i) expect(now).not.toEqual(seen[i - 1]); });
+  });
+
+  it('toggle() plays and stops like the button, and says when there is nothing to play', async () => {
+    const messages: string[] = [];
+    const { a, player, asked } = setup((id) => (id === 'b' ? { previewUrl: null, trackUrl: null } : { previewUrl: URL_OF(id), trackUrl: null }), { onMessage: (t) => messages.push(t) });
+    player.toggle('a');
+    await flush();
+    expect(player.now?.id).toBe('a');
+    expect(a.dataset.state).toBe('playing');
+    player.toggle('a');
+    expect(player.now).toBeNull();
+    player.toggle('b');
+    await flush();
+    expect(messages).toEqual([PREVIEW_TEXTS.none]);
+    player.toggle('b');
+    expect(asked.filter((id) => id === 'b')).toHaveLength(1);
+    expect(messages).toEqual([PREVIEW_TEXTS.none, PREVIEW_TEXTS.none]);
+  });
+
+  it('passes its messages on', async () => {
+    const log: string[] = [];
+    const { a } = setup(() => new Error('offline'), { onChange: (now) => log.push(now ? now.state : 'null'), onMessage: (t) => log.push(t) });
+    a.click();
+    await flush();
+    expect(log.slice(-2)).toEqual(['null', PREVIEW_TEXTS.failed]);
+  });
+
   it('stops when its song leaves the list', async () => {
     const { a, player } = setup();
     a.click();
@@ -202,6 +243,9 @@ describe('preview in the app', () => {
     return { api, asked };
   }
   const plays = () => all('.recommendations > .recs .preview-play');
+  const bar = () => document.querySelector<HTMLElement>('.playbar');
+  const barPlay = () => bar()!.querySelector<HTMLButtonElement>('.pb-play')!;
+  const barButton = (cls: 'pb-prev' | 'pb-next') => bar()!.querySelector<HTMLButtonElement>(`.${cls}`)!;
 
   it('puts a play button on every recommendation and in the song page, and pressing it is not a listen', async () => {
     vi.stubGlobal('Audio', FakeAudio);
@@ -256,6 +300,94 @@ describe('preview in the app', () => {
     expect(stored().history).toEqual([S.s00]);
     expect(plays().map((b) => b.dataset.id)).not.toContain(S.s00);
     expect(audio.playing).toBe(false);
+  });
+
+  it('has no play bar without previews', async () => {
+    await startSignedUp();
+    expect(bar()).toBeNull();
+  });
+
+  it('the bar shows the preview of a row and stops it, and none of this is a listen', async () => {
+    vi.stubGlobal('Audio', FakeAudio);
+    const { api } = apiWithPreview();
+    await startSignedUp([], true, api);
+    const pools = api.of('pool').length;
+    plays()[1]!.click();
+    await flush();
+    const name = all('.recommendations > .recs .rec-row .name')[1]!.textContent;
+    expect(bar()!.dataset.state).toBe('playing');
+    expect(bar()!.querySelector('.pb-title')!.textContent).toBe(name);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(bar()!.textContent).toContain('0:03');
+    barPlay().click();
+    expect(FakeAudio.made.at(-1)!.playing).toBe(false);
+    expect(plays()[1]!.dataset.state).toBe('idle');
+    expect(bar()!.dataset.state).toBe('empty');
+    expect(stored().history).toEqual([]);
+    expect(api.of('pool')).toHaveLength(pools);
+  });
+
+  it('▶ of the empty bar plays the first recommendation, and the arrows move along the list', async () => {
+    vi.stubGlobal('Audio', FakeAudio);
+    const { api, asked } = apiWithPreview();
+    await startSignedUp([], true, api);
+    expect(barButton('pb-prev').getAttribute('aria-disabled')).toBe('true');
+    barPlay().click();
+    await flush();
+    expect(asked).toEqual([IDS[0]]);
+    expect(barButton('pb-prev').getAttribute('aria-disabled')).toBe('true');
+    expect(barButton('pb-next').hasAttribute('aria-disabled')).toBe(false);
+    barButton('pb-next').click();
+    await flush();
+    expect(asked.at(-1)).toBe(IDS[1]);
+    expect(barButton('pb-prev').hasAttribute('aria-disabled')).toBe(false);
+    for (let i = 0; i < 3; i++) {
+      barButton('pb-next').click();
+      await flush();
+    }
+    expect(asked.at(-1)).toBe(IDS[4]);
+    expect(barButton('pb-next').getAttribute('aria-disabled')).toBe('true');
+    expect(plays()[4]!.dataset.state).toBe('playing');
+    expect(bar()!.dataset.state).toBe('playing');
+    expect(plays().filter((b) => b.dataset.state === 'playing')).toHaveLength(1);
+  });
+
+  it('goes back to empty when the preview ends, and does not go on by itself', async () => {
+    vi.stubGlobal('Audio', FakeAudio);
+    const { api } = apiWithPreview();
+    await startSignedUp([], true, api);
+    barPlay().click();
+    await flush();
+    expect(bar()!.dataset.state).toBe('playing');
+    const made = FakeAudio.made.length;
+    await vi.advanceTimersByTimeAsync(10500);
+    expect(bar()!.dataset.state).toBe('empty');
+    expect(FakeAudio.made).toHaveLength(made);
+  });
+
+  it('says a failure in the bar', async () => {
+    vi.stubGlobal('Audio', FakeAudio);
+    const { api } = apiWithPreview();
+    api.preview = async () => { throw new Error('offline'); };
+    await startSignedUp([], true, api);
+    barPlay().click();
+    await flush();
+    expect(bar()!.querySelector('.pb-sub')!.textContent).toBe(PREVIEW_TEXTS.failed);
+    expect(bar()!.dataset.state).toBe('empty');
+  });
+
+  it('announces the song once when it starts', async () => {
+    vi.stubGlobal('Audio', FakeAudio);
+    const { api } = apiWithPreview();
+    await startSignedUp([], true, api);
+    barPlay().click();
+    await flush();
+    // Other parts (the connect dialog) have their own polite lines: read all of them.
+    const said = () => all('.sr-only[aria-live="polite"]').map((el) => el.textContent).join('|');
+    expect(said()).toContain('미리듣기 중:');
+    const before = said();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(said()).toBe(before);
   });
 
   it('shows no play buttons when the server has no preview call', async () => {

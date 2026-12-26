@@ -7,6 +7,7 @@ import type { ApiMetadata } from './select.mjs';
 import { mainArtist, regionOf } from './select.mjs';
 import { GENRES, genresOf, vectorizeTags } from '../src/core/index.ts';
 import type { GenreId, Song } from '../src/core/index.ts';
+import { pickPerformers } from '../server/evidence.ts';
 import { cosine } from '../src/core/tags.ts';
 import type { Bootstrap, BootstrapSong, RawTag } from '../server/db.ts';
 
@@ -20,6 +21,8 @@ const SEEDS_PER_GENRE = 8;
 const MIN_SIMILAR = 20;
 /** Per group and song: chooseTags keeps 8, so the best few more are enough, and the file stays small. */
 const MAX_RAW_TAGS = 12;
+/** The album's tags are kept to 6, to keep the file small. */
+const MAX_ALBUM_TAGS = 6;
 
 if (!existsSync(`${CACHE}/similar`) || !existsSync(`${CACHE}/metadata`)) {
   console.error('.cache/ not found: run `npm run collect` first (needs the internet, takes a long time).');
@@ -48,7 +51,8 @@ const rawTags = (meta: ApiMetadata): BootstrapSong['tags'] => {
       // Only a song with several artists needs to say whose tag it is.
       ...(t.artist_mbid && meta.artist.artists.length > 1 ? { artist_mbid: t.artist_mbid } : {}),
     }));
-  return { recording: keep(meta.tag?.recording), artist: keep(meta.tag?.artist) };
+  const album = keep(meta.tag?.release_group).slice(0, MAX_ALBUM_TAGS);
+  return { recording: keep(meta.tag?.recording), artist: keep(meta.tag?.artist), ...(album.length > 0 ? { release_group: album } : {}) };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -64,11 +68,17 @@ const extras = (meta: ApiMetadata): Pick<BootstrapSong, 'coverRelease' | 'coverI
   };
 };
 
+/** Artists who sang or played on the song (recording.rels), credited ones left out. */
+const performersOf = (meta: ApiMetadata) => {
+  const list = pickPerformers(meta.recording.rels, new Set(meta.artist.artists.map((a) => a.artist_mbid)));
+  return list.length > 0 ? { performers: list } : {};
+};
+
 const fromMetadata = (id: string, meta: ApiMetadata): BootstrapSong => ({
   id, title: meta.recording.name, artist: meta.artist.name,
   artists: meta.artist.artists.map((a) => ({ id: a.artist_mbid, name: a.name })),
   region: regionOf(meta), releaseDate: meta.recording.first_release_date ?? (meta.release?.year ? String(meta.release.year) : null),
-  ...(meta.release?.name ? { album: meta.release.name } : {}), tags: rawTags(meta), ...extras(meta),
+  ...(meta.release?.name ? { album: meta.release.name } : {}), tags: rawTags(meta), ...extras(meta), ...performersOf(meta),
 });
 
 // --- songs: the sample, and every song of its lists that has information

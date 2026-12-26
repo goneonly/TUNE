@@ -184,3 +184,17 @@ describe('db: genres of an artist', () => {
     expect(genresFromTags([])).toEqual([]);
   });
 });
+
+describe('db: performers and similar artists', () => {
+  it('stores who played on a song, and the scores of similar artists', () => {
+    const aid = (n: number) => `aaaaaaaa-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+    const db = openDb(':memory:');
+    db.saveSongInfo(info(1, { performers: [aid(2)] }), 1000);
+    db.saveSongInfo(info(2), 1000);
+    expect(db.getSong(id(1))!.performers).toBe(JSON.stringify([aid(2)]));
+    expect(db.getSong(id(2))!.performers).toBeNull();
+    db.saveSimilarArtists(aid(1), [{ id: aid(2), score: 9 }, { id: aid(3), score: 4 }], 1);
+    expect(db.similarArtistRows([aid(1), aid(9)])).toEqual(new Map([[aid(1), [{ id: aid(2), score: 9 }, { id: aid(3), score: 4 }]]]));
+    db.close();
+  });
+});

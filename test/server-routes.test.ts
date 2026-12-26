@@ -143,7 +143,7 @@ describe('routes', () => {
   it('answers a pool request with the songs around the taste', async () => {
     const reply = await post('/api/pool', { taste: GOOD_TASTE, history: [sid(1)] });
     expect(reply.status).toBe(200);
-    expect(Object.keys(reply.json).sort()).toEqual(['degraded', 'edges', 'listenCounts', 'missing', 'pendingArtists', 'songs']);
+    expect(Object.keys(reply.json).sort()).toEqual(['degraded', 'edges', 'listenCounts', 'missing', 'pendingArtists', 'relations', 'songs']);
     expect(reply.json.songs.map((s: { id: string }) => s.id)).toContain(sid(1));
     expect(reply.json.songs[0].artists[0]).toEqual({ id: aid(1), name: 'Artist 1' });
   });

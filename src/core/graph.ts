@@ -2,7 +2,8 @@
 import { byValueThenId } from './order.ts';
 import { cosine, norm } from './tags.ts';
 import type { TagVector } from './tags.ts';
-import type { Dataset, Link } from './types.ts';
+import { RELATION_KINDS, RELATION_WEIGHT } from './types.ts';
+import type { Dataset, Link, RelationKind } from './types.ts';
 
 const BETA = 0.5; // share of co-listening in the blended weight
 const TOP_LINES = 5; // lines kept per song, and tag neighbours considered per song
@@ -23,6 +24,8 @@ export interface Graph {
   coListen(a: number, b: number): number;
   /** Tag similarity of any pair, 0..1. */
   tagSim(a: number, b: number): number;
+  /** The artist relation that counts for a pair: only when one of the two songs has no co-listen line. */
+  relation(a: number, b: number): { kind: RelationKind; value: number } | null;
 }
 
 export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, TagVector>): Graph {
@@ -49,6 +52,21 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
     const listens = dataset.listenCounts?.[ids[a]!];
     return listens !== undefined ? Math.max(1, listens) : [...row.values()].reduce((sum, x) => sum + x, 0);
   });
+  // Step 1b: artist relations. They count only where co-listening says nothing about one of the two songs.
+  const relations = new Map<number, { kind: RelationKind; value: number }>();
+  for (const { source, target, kind, strength } of dataset.relations ?? []) {
+    const a = index.get(source);
+    const b = index.get(target);
+    if (a === undefined || b === undefined || a === b) continue;
+    if (!(RELATION_KINDS as readonly string[]).includes(kind) || !(strength > 0)) continue;
+    if (totals[a] !== 0 && totals[b] !== 0) continue;
+    const value = RELATION_WEIGHT[kind] * Math.min(1, strength);
+    const key = Math.min(a, b) * n + Math.max(a, b);
+    const known = relations.get(key);
+    if (!known || value > known.value) relations.set(key, { kind, value });
+  }
+  const relation = (a: number, b: number) => relations.get(Math.min(a, b) * n + Math.max(a, b)) ?? null;
+  const related = (a: number, b: number) => relation(a, b)?.value ?? 0;
   const normalized = rawScores.map((row, a) =>
     new Map([...row].map(([b, score]) => [b, score / Math.sqrt(totals[a]! * totals[b]!)])));
 
@@ -77,10 +95,11 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
       .filter((b) => tagSim(a, b) >= MIN_TAG_SIM)
       .forEach((b) => addPair(a, b));
   }
+  for (const key of relations.keys()) pairs.add(key);
 
   // Step 5.
   const weigh = (a: number, b: number) => {
-    if (totals[a] === 0 || totals[b] === 0) return tagSim(a, b);
+    if (totals[a] === 0 || totals[b] === 0) return Math.max(tagSim(a, b), related(a, b));
     if (!hasTags[a] || !hasTags[b]) return coListen(a, b);
     return BETA * coListen(a, b) + (1 - BETA) * tagSim(a, b);
   };
@@ -112,7 +131,7 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
   const apart: typeof candidates = [];
   for (let a = 0; a < n; a++) {
     for (let b = a + 1; b < n; b++) {
-      if (find(a) !== find(b) && tagSim(a, b) > 0) apart.push({ a, b, w: weigh(a, b), name: `${ids[a]} ${ids[b]}` });
+      if (find(a) !== find(b) && (tagSim(a, b) > 0 || related(a, b) > 0)) apart.push({ a, b, w: weigh(a, b), name: `${ids[a]} ${ids[b]}` });
     }
   }
   apart.sort((x, y) => byValueThenId(x.w, x.name, y.w, y.name));
@@ -125,11 +144,12 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
 
   const neighbors: Graph['neighbors'] = ids.map(() => []);
   const links = [...kept].map(({ a, b, w }) => {
-    const link: Link = { a: ids[a]!, b: ids[b]!, w, coListen: coListen(a, b), tagSim: tagSim(a, b) };
+    const found = relation(a, b);
+    const link: Link = { a: ids[a]!, b: ids[b]!, w, coListen: coListen(a, b), tagSim: tagSim(a, b), ...(found ? { relation: { ...found } } : {}) };
     neighbors[a]!.push({ to: b, link });
     neighbors[b]!.push({ to: a, link });
     return link;
   });
 
-  return { ids, index, vectors, hasTags, links, neighbors, rawScores, coListen, tagSim };
+  return { ids, index, vectors, hasTags, links, neighbors, rawScores, coListen, tagSim, relation };
 }

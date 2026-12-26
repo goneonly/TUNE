@@ -1,0 +1,16 @@
+/* Genre areas behind the graph (groups.ts). Decoration only: they never catch the pointer. */
+.genre-groups { pointer-events: none; transition: opacity .2s ease; }
+.genre-groups[data-moving] { opacity: 0; transition: none; }
+/* The opacity is on the group, so the circles of one area add up to one even tint; only different areas mix. */
+.genre-group { opacity: .12; }
+.genre-label { font-size: 11px; font-weight: 600; text-anchor: middle; opacity: .9; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+
+.group-toggle[aria-pressed="false"] { color: var(--muted); }
+
+/* In the legend (표시 설명). style.css sets `.legend i { height: 0 }` and `.legend li` rows: these override with two classes. */
+.legend { max-height: min(640px, calc(100dvh - 120px)); overflow-y: auto; }
+.legend-groups { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
+.legend-groups-title { margin-bottom: 4px; font-size: 13px; font-weight: 600; }
+.legend-genres { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; }
+.legend .legend-genres li { gap: 8px; padding: 2px 0; font-size: 12px; }
+.legend .key-genre { width: 14px; height: 14px; margin: 0 2px; border-radius: 4px; opacity: .45; }

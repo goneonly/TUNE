@@ -33,6 +33,18 @@ export const UNKNOWN_LISTENS = 1000;
 export const DECAY = 0.86;
 /** The most list requests one pool hands to the background queue. */
 export const BACKGROUND_LISTS = 16;
+/** Artists who sang or played on a song (④ recording.rels) kept per song (design: Korean non-idol songs). */
+export const MAX_PERFORMERS = 4;
+/** Of those, how many a bridge asks for songs (2 songs each, like a similar artist). */
+export const BRIDGE_PERFORMERS = 2;
+/** Similar artists a bridge ranks before it prefers the ones with stored songs. */
+export const BRIDGE_ARTIST_CANDIDATES = 6;
+/** A similar artist that shares a genre with the start's artist ranks (1 + this) times higher. */
+export const GENRE_MATCH_BONUS = 1;
+/** A song with fewer tags of its own than this also takes the tags of its album (release group). */
+export const THIN_TAGS = 3;
+/** Artist relations kept per song in a pool answer, strongest first. */
+export const RELATIONS_PER_SONG = 6;
 
 export const LABS = 'https://labs.api.listenbrainz.org';
 export const LB = 'https://api.listenbrainz.org/1';
@@ -85,9 +97,21 @@ export const cacheLimits = (env: NodeJS.ProcessEnv = process.env) => ({
   coverBytes: Math.round(megabytes(env.CACHE_COVERS_MB, CACHE.coversMb)),
 });
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_QUERY_LENGTH = 100;
 
 export const userAgent = (env: NodeJS.ProcessEnv = process.env) =>
   'tune/0.2' + (env.CONTACT ? ` (${env.CONTACT})` : '');
+
+// Importing listens from a music platform (docs/impl/D-platform-connect.md). No table, no stored user.
+/** Listens read with one request (ListenBrainz allows up to 1000). */
+export const IMPORT_SCAN = 300;
+/** Matched listens handed to the browser: the history keeps 100 (MAX_HISTORY). */
+export const IMPORT_MAX_LISTENS = 100;
+/** Different tracks looked up by name at most, newest first. */
+export const IMPORT_LOOKUPS = 100;
+/** Rows per Labs acr-lookup request. */
+export const ACR_BATCH = 50;
+/** One import gives up after this long. */
+export const IMPORT_DEADLINE_MS = 30_000;

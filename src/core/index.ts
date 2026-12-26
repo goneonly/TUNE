@@ -15,6 +15,10 @@ export { genresOf } from './taste.ts';
 export { genreShares } from './shares.ts';
 export { hasFeedback, moveSong, removeSong, restoreSong } from './feedback.ts';
 export type { GenreShare } from './shares.ts';
+export { listenRecap, RECAP_KINDS, RECAP_SIZE } from './recap.ts';
+export type { Recap, RecapKind, RecapRow } from './recap.ts';
+export { AREA_PAD, genreGroups, linkDistance, mainGenres, MIN_GROUP } from './groups.ts';
+export type { GenreGroup, GroupCircle, GroupPoint } from './groups.ts';
 export { KOREAN_NAMES } from './aliases.ts';
 export type { TagVector } from './tags.ts';
 

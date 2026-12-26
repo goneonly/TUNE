@@ -203,7 +203,7 @@ function pickDiverse(
 ) {
   const { ids, hasTags } = graph;
   const similarity = (a: number, b: number) =>
-    hasTags[a] && hasTags[b] ? graph.tagSim(a, b) : graph.coListen(a, b);
+    Math.max(hasTags[a] && hasTags[b] ? graph.tagSim(a, b) : graph.coListen(a, b), graph.relation(a, b)?.value ?? 0);
   const best = Math.max(...candidates.map((b) => combined[b]!));
 
   const picks: { song: number; diversity: Breakdown['diversity']; manual: boolean }[] = [];
@@ -262,6 +262,6 @@ function linkAbove(graph: Graph, tree: ReadonlyMap<string, TreeNode>, id: string
   // A song with a score is always reachable, so it has a node with a parent.
   const { parent, weight } = tree.get(id)!;
   if (parent === ME) return { kind: 'me', parent: ME, weight };
-  const { w, coListen, tagSim } = lineBetween(graph, graph.index.get(parent!)!, graph.index.get(id)!);
-  return { kind: 'song', parent: parent!, w, coListen, tagSim };
+  const { w, coListen, tagSim, relation } = lineBetween(graph, graph.index.get(parent!)!, graph.index.get(id)!);
+  return { kind: 'song', parent: parent!, w, coListen, tagSim, ...(relation ? { relation } : {}) };
 }

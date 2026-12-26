@@ -1,5 +1,4 @@
-/* The play bar (playbar.ts): a floating translucent mini player at the bottom, centred under the graph.
-   A mock for now: everything is visibly disabled. */
+/* The play bar (playbar.ts): a floating translucent mini player at the bottom, centred under the graph. It shows the 10-second preview. */
 
 .playbar {
   position: fixed;
@@ -42,15 +41,21 @@
 
 .pb-center { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .pb-transport { display: flex; align-items: center; gap: 8px; }
-.pb-btn { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; }
+.pb-btn { display: grid; place-items: center; width: 32px; height: 32px; color: var(--ink); border-radius: 50%; }
+.pb-btn:hover:not([aria-disabled="true"]) { background: rgb(0 0 0 / 6%); }
+.pb-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pb-btn svg { display: block; }
+.pb-play { width: 40px; height: 40px; color: #fff; background: var(--ink); }
+.pb-play:hover:not([aria-disabled="true"]) { background: #333; }
 .pb-play svg { width: 24px; height: 24px; }
-.playbar .pb-btn[aria-disabled="true"] { color: #b8b8bd; cursor: default; }
+.playbar .pb-btn[aria-disabled="true"] { color: #b8b8bd; background: transparent; cursor: default; }
 
 .pb-progress { display: flex; align-items: center; gap: 8px; width: 200px; }
 .pb-time { flex: none; color: #a1a1a6; font-size: 10px; font-variant-numeric: tabular-nums; }
 .pb-track { position: relative; flex: 1; height: 3px; overflow: hidden; background: rgb(0 0 0 / 8%); border-radius: 2px; }
 .pb-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--muted); transition: width .1s linear; }
+.playbar:not([data-state="empty"]) .pb-fill { background: var(--accent); }
+.playbar[data-message] .pb-sub { color: var(--ink); }
 
 .pb-end { display: flex; justify-content: flex-end; }
 
@@ -69,12 +74,14 @@ body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { botto
     transform: none;
   }
   .app:has(> .playbar) .tree-area { padding-bottom: 0; }
-  body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { bottom: 16px; }
+  /* The bar is in the page flow here: while it is in view, the notices go above it (playbar.ts liftAbove). */
+  body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { bottom: calc(16px + var(--playbar-lift, 0px)); }
 }
 
 @media (max-width: 599px) {
   .playbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding-right: 8px; }
-  .pb-progress, .pb-prev, .pb-next, .pb-end { display: none; }
+  .pb-progress, .pb-end { display: none; }
+  .pb-prev, .pb-next { width: 40px; height: 40px; }
   .pb-play { width: 44px; height: 44px; }
 }
 

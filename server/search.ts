@@ -265,16 +265,37 @@ export function createSearch(catalog: Catalog): SearchService {
   }
 
   function artists(genres: Taste['genres'], limit: number): ArtistsResponse {
-    const wanted = Object.entries(genres).filter(([, strength]) => strength);
+    // Chosen genres, stronger first, then in the order of GENRES.
+    const wanted = GENRES.map(({ id }) => id).filter((id) => genres[id]).sort((a, b) => genres[b]! - genres[a]!);
     const all = db.artistsWithSongs().filter((row) => row.name !== '' && !isPlaceholderArtist(row.name)).map((row) => {
       const own = parseGenres(row.genres);
-      const fit = wanted.reduce((sum, [genre, strength]) => sum + (own.includes(genre as GenreId) ? strength! : 0), 0);
-      return { row, fit };
+      const fit = wanted.reduce((sum, genre) => sum + (own.includes(genre) ? genres[genre]! : 0), 0);
+      return { row, fit, own };
     });
     all.sort((a, b) => b.fit - a.fit || b.row.listens - a.row.listens || (a.row.name < b.row.name ? -1 : a.row.name > b.row.name ? 1 : 0)
       || (a.row.id < b.row.id ? -1 : 1));
     // Artists that fit come first; the rest follow by listens, so a short list is filled up.
-    return { artists: all.slice(0, limit).map(({ row }) => artistBrief(row)) };
+    if (wanted.length < 2) return { artists: all.slice(0, limit).map(({ row }) => artistBrief(row)) };
+    // One line per chosen genre in the order above; a genre of strength 2 gives two artists a round, strength 1 one.
+    // An artist that fits several genres stands in several lines (and comes early in each, by its fit) but is taken once.
+    const lines = wanted.map((genre) => ({ genre, items: all.filter((x) => x.own.includes(genre)), next: 0 }));
+    const taken = new Set<string>();
+    const out: typeof all = [];
+    let moved = true;
+    while (out.length < limit && moved) {
+      moved = false;
+      for (const line of lines) {
+        for (let k = 0; k < genres[line.genre]! && out.length < limit; k++) {
+          while (line.next < line.items.length && taken.has(line.items[line.next]!.row.id)) line.next++;
+          const item = line.items[line.next];
+          if (!item) break;
+          taken.add(item.row.id); out.push(item); line.next++; moved = true;
+        }
+      }
+    }
+    // Then the artists of no chosen genre, in the old order.
+    for (const item of all) { if (out.length >= limit) break; if (!taken.has(item.row.id)) { taken.add(item.row.id); out.push(item); } }
+    return { artists: out.map(({ row }) => artistBrief(row)) };
   }
 
   return { search, artistSongs, artists };

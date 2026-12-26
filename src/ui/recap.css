@@ -1,0 +1,33 @@
+/* '리캡' (recap.ts). Two classes where style.css (loaded later) sets the same property on .dialog or .dialog-buttons. */
+.dialog.recap { width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.rc-lead { color: var(--muted); font-size: 13px; }
+.rc-switch { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; margin-top: 16px; padding: 2px; background: var(--fill); border-radius: 10px; }
+.rc-switch button { min-height: 40px; padding: 0 4px; border-radius: 8px; font-size: 14px; }
+.rc-switch button[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 16%); font-weight: 600; }
+.rc-section { margin-top: 16px; }
+.rc-heading { margin: 0 0 6px; color: var(--ink); font-size: 15px; font-weight: 700; }
+.rc-list { margin: 0; padding: 0; list-style: none; }
+.rc-list[hidden], .rc-empty[hidden], .rc-note[hidden] { display: none; }
+.rc-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--hair); }
+.rc-row:last-child { border-bottom: 0; }
+.rc-line { display: flex; gap: 10px; align-items: baseline; font-size: 14px; }
+.rc-rank { flex: none; width: 2.8em; color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rc-name { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.rc-title, .rc-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-title { color: var(--ink); }
+.rc-sub { color: var(--muted); font-size: 12px; }
+.rc-value { flex: none; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rc-bar { display: block; height: 3px; overflow: hidden; background: var(--fill); border-radius: 2px; }
+.rc-fill { display: block; height: 100%; background: #b8b8bf; border-radius: inherit; }
+.rc-first .rc-rank, .rc-first .rc-value { color: var(--accent-strong); }
+.rc-first .rc-title { font-weight: 600; }
+.rc-first .rc-fill { background: var(--accent); }
+.rc-empty { padding: 16px 0; color: var(--muted); font-size: 14px; }
+.rc-note { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.recap .rc-buttons { grid-template-columns: auto; justify-content: end; margin-top: 16px; }
+
+@media (max-width: 560px) {
+  .dialog.recap { padding: 20px 16px; }
+  .rc-switch button { font-size: 13px; }
+  .recap .rc-buttons { grid-template-columns: 1fr; justify-content: stretch; }
+}

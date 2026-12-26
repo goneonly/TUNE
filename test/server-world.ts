@@ -19,6 +19,10 @@ export interface WorldSong {
   album?: string; year?: number;
   /** ④'s Cover Art Archive fields of the release, and the length in ms. */
   caa?: { caa_release_mbid?: string; caa_id?: number; release_group_mbid?: string }; length?: number;
+  /** ④ tag.release_group */
+  albumTags?: { tag: string; count: number; genre_mbid?: string }[];
+  /** ④ recording.rels */
+  performers?: { id: string; name: string; type: string }[];
   /** false: the metadata service does not know this id. */
   known?: boolean;
 }
@@ -54,11 +58,15 @@ export function addSong(world: World, n: number, a: number, extra: Partial<World
 }
 
 const metaOf = (song: WorldSong) => ({
-  recording: { name: song.title, ...(song.date ? { first_release_date: song.date } : {}), ...(song.length ? { length: song.length } : {}) },
+  recording: {
+    name: song.title, ...(song.date ? { first_release_date: song.date } : {}), ...(song.length ? { length: song.length } : {}),
+    ...(song.performers ? { rels: song.performers.map((p) => ({ artist_mbid: p.id, artist_name: p.name, type: p.type })) } : {}),
+  },
   artist: { name: song.artist, artists: song.artists.map((a) => ({ artist_mbid: a.id, name: a.name, ...(song.area ? { area: song.area } : {}) })) },
   tag: {
     recording: song.tags ?? [],
     artist: (song.artistTags ?? []).flatMap((t) => song.artists.map((a) => ({ ...t, artist_mbid: a.id }))),
+    ...(song.albumTags ? { release_group: song.albumTags } : {}),
   },
   ...(song.album || song.year || song.caa
     ? { release: { ...(song.album ? { name: song.album } : {}), ...(song.year ? { year: song.year } : {}), ...song.caa } } : {}),

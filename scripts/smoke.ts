@@ -60,12 +60,14 @@ async function scenario(name: string, taste: Taste, find?: [string, string]) {
     const history = find ? [await findSong(...find)] : [];
     const request: PoolRequest = { taste, history };
     const response = await poolService.build(request, AbortSignal.timeout(POOL_DEADLINE_MS));
-    const recommender = createRecommender({ nodes: response.songs, edges: response.edges, listenCounts: response.listenCounts });
+    const recommender = createRecommender({
+      nodes: response.songs, edges: response.edges, listenCounts: response.listenCounts, relations: response.relations,
+    });
     const result = recommender.recommend(taste, history, DEFAULT_SETTINGS);
     const titles = new Map(response.songs.map((song) => [song.id, `${song.artist} - ${song.title}`]));
     const elapsed = Date.now() - started;
     const tagOnly = response.songs.filter((song) => song.tagOnly).length;
-    console.log(`\n${name}\n  time ${seconds(elapsed)}, pool ${response.songs.length} songs, ${response.edges.length} lines (${tagOnly} without lines)`
+    console.log(`\n${name}\n  time ${seconds(elapsed)}, pool ${response.songs.length} songs, ${response.edges.length} lines (${tagOnly} without lines, ${response.relations?.length ?? 0} artist relations)`
       + `${response.degraded ? ', DEGRADED' : ''}${response.pendingArtists.length ? ', artists pending' : ''}${response.missing.length ? ', missing listened song' : ''}`);
     result.recommendations.forEach((rec) => console.log(`  ${rec.rank}. ${titles.get(rec.id)}`));
     pools.push({ name, request, response });

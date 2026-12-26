@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createCacheKeeper, createStats } from './cache.ts';
 import { createCatalog } from './catalog.ts';
 import { cacheLimits } from './config.ts';
+import { createConnectService } from './connect.ts';
 import { createCoverService } from './covers.ts';
 import { importBootstrap, openDb } from './db.ts';
 import type { Bootstrap } from './db.ts';
@@ -44,7 +45,7 @@ console.log(cache.summary());
 const stopCache = cache.start();
 const handleApi = createApi({
   catalog, search: createSearch(catalog), pool: createPoolService(catalog), preview: createPreviewService({ db, upstream, stats }),
-  covers, cache,
+  covers, cache, connect: createConnectService({ catalog, upstream }),
 });
 
 const server = http.createServer();

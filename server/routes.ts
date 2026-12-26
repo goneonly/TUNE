@@ -2,9 +2,9 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { ERAS, GENRES, MAX_ARTISTS, MAX_HISTORY } from '../src/core/index.ts';
+import { ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY } from '../src/core/index.ts';
 import type { EraId, GenreId, Strength, Taste } from '../src/core/index.ts';
-import { ID_PATTERN } from '../src/api/types.ts';
+import { ID_PATTERN, USER_PATTERN } from '../src/api/types.ts';
 import type { ApiErrorBody, PoolRequest, SearchMode } from '../src/api/types.ts';
 import type { CacheKeeper } from './cache.ts';
 import type { Catalog } from './catalog.ts';
@@ -15,6 +15,8 @@ import { COVER_SIZES } from './covers.ts';
 import type { CoverService, CoverSize } from './covers.ts';
 import type { PreviewService } from './preview.ts';
 import type { SearchService } from './search.ts';
+import { CONNECT_MESSAGES, ConnectError } from './connect.ts';
+import type { ConnectService } from './connect.ts';
 
 class HttpError extends Error {
   status: number;
@@ -78,12 +80,17 @@ export function parseTaste(value: unknown): Taste {
 
 export function parsePoolRequest(body: unknown): PoolRequest {
   if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
-  onlyKeys(body, ['taste', 'history'], '요청');
+  onlyKeys(body, ['taste', 'history', 'removed'], '요청');
   const taste = parseTaste(body.taste);
-  const { history } = body;
+  const { history, removed } = body;
   if (!Array.isArray(history) || history.length > MAX_HISTORY) throw bad('bad_history', `들은 기록은 ${MAX_HISTORY}곡까지 보낼 수 있어요.`);
   if (!history.every(isId)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
-  return { taste, history: history as string[] };
+  if (removed === undefined) return { taste, history: history as string[] };
+  if (!Array.isArray(removed)) throw bad('bad_removed', '뺀 곡 목록이 올바르지 않아요.');
+  if (removed.length > MAX_FEEDBACK) throw bad('too_many_removed', `뺀 곡은 ${MAX_FEEDBACK}곡까지 보낼 수 있어요.`);
+  if (!removed.every(isId)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
+  const unique = [...new Set(removed as string[])];
+  return unique.length > 0 ? { taste, history: history as string[], removed: unique } : { taste, history: history as string[] };
 }
 
 function parseGenreQuery(value: string | null): Taste['genres'] {
@@ -100,9 +107,10 @@ function parseGenreQuery(value: string | null): Taste['genres'] {
 
 export interface Services {
   catalog: Catalog; search: SearchService; pool: PoolService; preview?: PreviewService; covers?: CoverService; cache?: CacheKeeper;
+  connect?: ConnectService;
 }
 
-export function createApi({ catalog, search, pool, preview, covers, cache }: Services) {
+export function createApi({ catalog, search, pool, preview, covers, cache, connect }: Services) {
   function send(res: ServerResponse, status: number, body?: unknown) {
     if (res.headersSent || res.writableEnded) return;
     if (body === undefined) { res.writeHead(status).end(); return; }
@@ -217,6 +225,26 @@ export function createApi({ catalog, search, pool, preview, covers, cache }: Ser
       need('GET');
       if (!isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 볼 수 있어요.');
       return send(res, 200, cache.report());
+    }
+    const connectPath = /^\/api\/connect\/([^/]+)\/import$/.exec(path);
+    if (connectPath && connect) {
+      need('POST');
+      if (!isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
+      if (connectPath[1] !== 'listenbrainz') throw new HttpError(404, 'unknown_platform', CONNECT_MESSAGES.unknownPlatform);
+      const body = await readJson(req);
+      if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
+      onlyKeys(body, ['user'], '요청');
+      const user = typeof body.user === 'string' ? body.user.normalize('NFC').trim() : '';
+      if (!USER_PATTERN.test(user)) throw bad('bad_user', '사용자 이름을 확인해 주세요.');
+      try {
+        return send(res, 200, await connect.importListens('listenbrainz', user, signal));
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof ConnectError) throw new HttpError(error.status, error.code, error.message);
+        // Never the user name: only the kind of error.
+        console.error('import failed:', error instanceof Error ? error.name : 'error');
+        throw new HttpError(503, 'unavailable', CONNECT_MESSAGES.unavailable);
+      }
     }
     if (path === '/api/warm') {
       need('POST');

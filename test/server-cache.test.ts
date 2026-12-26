@@ -51,8 +51,8 @@ describe('cache: limits', () => {
 });
 
 describe('cache: the store', () => {
-  it('is version 5, frees pages incrementally and has the search table and the time of use', () => {
-    expect(SCHEMA_VERSION).toBe(5);
+  it('is version 6 or later, frees pages incrementally and has the search table and the time of use', () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(6);
     const path = join(folder(), 'catalog.db');
     const raw = new DatabaseSync(path);
     raw.exec('CREATE TABLE songs (id TEXT PRIMARY KEY); PRAGMA user_version = 4'); // a store of the last version

@@ -164,16 +164,16 @@ describe('빼기 and 되돌리기', () => {
     expect(rows()).toEqual(IDS.slice(0, 5));
   });
 
-  it('nothing about the adjustments is sent to the server', async () => {
+  it('sends only the ids of removed songs to the server, never the moves', async () => {
     const api = await startSignedUp([S.s07]);
+    expect(api.of('pool').at(-1)!.args[0]).not.toHaveProperty('removed');
     tool(S.s00, 'remove').click();
     tool(S.s02, 'up').click();
     press(card(S.s09));
     await flush();
     const sent = JSON.stringify(api.calls.map((c) => c.args));
-    expect(sent).not.toContain('removed');
     expect(sent).not.toContain('moves');
-    expect(api.of('pool').at(-1)!.args[0]).toEqual({ taste: expect.anything(), history: [S.s07, S.s09] });
+    expect(api.of('pool').at(-1)!.args[0]).toEqual({ taste: expect.anything(), history: [S.s07, S.s09], removed: [S.s00] });
   });
 });
 

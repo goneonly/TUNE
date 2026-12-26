@@ -42,7 +42,8 @@
 | MusicBrainz API | **제한적으로 사용** | 가수 검색과 가수별 노래. 자주 503을 내므로 재시도가 필수 |
 | [Spotify](https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security) | 제외 | 개발 모드에 Premium이 필요하고 사용자가 5명까지다. [검색 결과도 10개까지](https://developer.spotify.com/documentation/web-api/references/changes/february-2026) |
 | [Deezer](https://developers.deezer.com/termsofuse) | 제외 | 약관이 데이터베이스 구축과 AI에 쓰는 것을 금지한다 |
-| Last.fm | 제외 | 키가 필요하고, 약관 페이지를 열지 못해 저장 조건을 확인하지 못했다 |
+| Last.fm | 제외 | 2026-12 약관상 API에 유료 Pro 계정이 필요하고 임시 저장만 허락한다 |
+| ListenBrainz 사용자 기록 | 연동에만 사용 | 17장 |
 | iTunes Search | 제외 | 유사곡 데이터가 없다. 한국 스토어에서 `밤편지` 검색 결과가 0개였다 |
 
 ### 2.2 호출할 주소
@@ -72,6 +73,8 @@ MB   = https://musicbrainz.org/ws/2
 recording.name, recording.first_release_date ("2022-12-19", 없을 수 있음)
 artist.name (전체 표기), artist.artists[] = { artist_mbid, name, area }
 tag.recording[], tag.artist[] = { tag, count, genre_mbid? }
+tag.release_group[] = { tag, count, genre_mbid? }   앨범(발매 그룹)의 태그
+recording.rels[] = { artist_mbid, artist_name, type, instrument? }   참여 가수 (vocal·instrument·performer만 쓴다)
 ```
 
 **⑤ 청취 수** — `POST LB/popularity/recording`, 본문 `{"recording_mbids":[…1000개 이하]}`. 빈 배열은 400이다.
@@ -97,6 +100,7 @@ arid:<가수 id> AND status:official AND primarytype:(album OR single OR ep) AND
 | MusicBrainz는 요청의 절반쯤을 503으로 거절했다. 1–4번 재시도하면 대부분 됐다 | 입력 중 노래 검색에 쓰지 않는다. 항상 재시도한다 |
 | Labs 검색은 `제목 + 가수`를 잘 찾지만(0.3–1.1초), `아이유`처럼 가수만 넣거나 `creep`처럼 흔한 제목만 넣으면 못 찾는다 | 저장된 노래, Labs, 가수 검색을 합치고 청취 수로 정렬한다 |
 | 샘플에 없던 APT., Supernova, Karma Police로도 약 3–5초 만에 88–150곡 모음과 추천이 나왔다 | 필요할 때 모으는 방식이 가능하다 |
+| 비아이돌 한국 노래 9곡 모두 유사곡 0개. 태그는 가수 태그 1개가 대부분. 앨범 태그와 참여 가수는 ④ 응답에 이미 있었다 | 앨범 태그·참여 가수·가수 관계 선 ('비아이돌 한국 노래의 근거' 장) |
 | 샘플 149곡 안에서 가상 사용자 120명으로 실험: 유사곡 목록을 들은 곡 것만 받아도 추천 5곡 중 62%가 전부 받았을 때와 같다. 10개 더 받으면 68%, 30개 더 받아도 68%다 | 먼저 보여주고, 나머지는 뒤에서 10개까지만 더 받는다 |
 | 일부만 받은 상태에서는 원래 정규화보다 **청취 수로 나누는 것**이 안정적이다(68% 대 64%). 추천곡의 인기도도 오르지 않았다 | 6.1 |
 | 가수당 제한이 없으면 5곡 중 3–4곡이 한 가수였다. 3곡으로 제한하니 5곡의 가수가 모두 달랐다 | 가수당 3곡 |
@@ -195,7 +199,7 @@ Node에 들어 있는 `node:sqlite`의 `DatabaseSync`를 쓴다. 테스트는 `:
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = OFF;
 PRAGMA auto_vacuum = INCREMENTAL;   -- 다시 만들 때 설정(VACUUM 한 번). 지운 뒤 incremental_vacuum으로 파일이 줄어든다 (4.3)
-PRAGMA user_version = 5;            -- 다르면 표를 모두 지우고 다시 만든다. 캐시라서 잃어도 된다. 열이나 표를 바꾸면 반드시 올린다
+PRAGMA user_version = 6;            -- 다르면 표를 모두 지우고 다시 만든다. 캐시라서 잃어도 된다. 열이나 표를 바꾸면 반드시 올린다
 
 CREATE TABLE songs (
   id TEXT PRIMARY KEY,
@@ -210,7 +214,8 @@ CREATE TABLE songs (
   length_ms INTEGER,                -- ④ recording.length (ms). Song.lengthMs로 나간다
   cover_missing_at INTEGER,         -- 표지 보관소가 "없다"고 답한 때. 7일 동안 다시 묻지 않고 Song.cover를 빼 둔다
   region TEXT,                      -- 'KR' | 'OTHER'
-  tags TEXT,                        -- JSON {"recording":[{tag,count,genre_mbid}],"artist":[...]}
+  tags TEXT,                        -- JSON {"recording":[{tag,count,genre_mbid}],"artist":[...],"release_group":[...]}
+  performers TEXT,                  -- JSON: 연주나 노래로 참여한 가수 id, 최대 4 (④ recording.rels). NULL: 모름
   meta_at INTEGER,                  -- NULL: 이름만 아는 노래
   meta_missing INTEGER NOT NULL DEFAULT 0,  -- 1: 서비스가 모르는 id
   listens INTEGER, listens_at INTEGER,
@@ -264,7 +269,7 @@ CREATE TABLE search_cache (key TEXT PRIMARY KEY, mode TEXT NOT NULL, hits TEXT N
 ```ts
 interface Bootstrap {
   version: 1; collectedAt: string;
-  songs: { id; title; artist; artists: { id; name }[]; region; releaseDate; tags: { recording: RawTag[]; artist: RawTag[] } }[];
+  songs: { id; title; artist; artists: { id; name }[]; region; releaseDate; performers?; tags: { recording: RawTag[]; artist: RawTag[]; release_group? } }[];
   lists: Record<SongId, [otherId: string, score: number][]>;
   genreSeeds: Record<GenreId, SongId[]>;
 }
@@ -274,6 +279,8 @@ interface Bootstrap {
 - `genreSeeds`: 장르마다 최대 8곡. 149곡 중 그 장르에 속하고(`genresOf`) 유사곡이 20개 이상인 노래를 장르 적합도 순서로, 가수당 1곡씩 고른다. 부족하면 유사곡 20개 미만인 노래로 채운다. **모든 장르에 1곡 이상** 있어야 하고, 아니면 실패한다.
 - 서버를 시작할 때 `songs` 표가 비어 있으면 넣는다. `collectedAt`을 받은 시각으로 쓴다. 청취 수는 비워 두고 뒤에서 받는다.
 - 같은 스크립트가 `src/data/artist-ids.json`(`{ "IU": "b9545342-…" }`)도 만든다. 키는 `mainArtist(artist)`다.
+
+연동은 새 표를 만들지 않는다. 사용자 이름과 가져온 기록은 브라우저에만 있다(7.5, 17장).
 
 ## 5. 서버 동작
 
@@ -297,6 +304,10 @@ interface Bootstrap {
 | `BRIDGE_ARTISTS` / `BRIDGE_WEIGHT` | 3 / 0.5 | 유사곡이 없는 노래를 이을 때 쓰는 비슷한 가수 수 / 비중 |
 | `POOL_DEADLINE_MS` | 12000 | 모음 응답의 제한 시간 |
 | `UNKNOWN_LISTENS` | 1000 | 청취 수를 모를 때 쓰는 값 |
+| `MAX_PERFORMERS` / `BRIDGE_PERFORMERS` | 4 / 2 | 노래마다 저장하는 참여 가수 수 / 다리 놓기가 노래를 찾는 참여 가수 수 |
+| `BRIDGE_ARTIST_CANDIDATES` / `GENRE_MATCH_BONUS` | 6 / 1 | 다리 놓기가 저장된 노래 유무를 보기 전에 줄 세우는 비슷한 가수 수 / 장르가 같은 가수의 순위 배율(1 + 이 값) |
+| `THIN_TAGS` | 3 | 자기 태그가 이보다 적은 노래는 앨범 태그도 합친다 |
+| `RELATIONS_PER_SONG` | 6 | 모음 응답에서 노래마다 보내는 가수 관계 수 |
 | `DECAY` | 0.86 | 들은 곡의 영향 감소. 슬라이더와 무관하게 고정한다. 슬라이더를 움직여도 모음은 바뀌지 않는다 |
 
 ### 5.1 외부 요청 (`upstream.ts`)
@@ -350,10 +361,11 @@ interface ArtistsResponse { artists: ArtistBrief[] }
 
 // POST /api/warm  { artists: string[] }   → 202. 고른 가수의 노래를 미리 받아 둔다
 // POST /api/pool
-interface PoolRequest { taste: Taste; history: string[] }          // 오래된 것부터, 최대 100개
+interface PoolRequest { taste: Taste; history: string[]; removed?: string[] }  // history: 오래된 것부터, 최대 100개. removed: 추천에서 뺀 노래 id, 최대 200개(없으면 키를 보내지 않는다)
 interface PoolResponse {
   songs: Song[];                       // 6.2의 Song
   edges: CoListen[];                   // 두 노래 모두 songs에 있는 것만
+  relations?: Relation[];              // 가수 관계(같은 가수·참여한 가수·비슷한 가수). 서버는 늘 보낸다
   listenCounts: Record<string, number>;// 모든 노래. 1 이상
   missing: string[];                   // 정보를 찾지 못한 들은 곡
   pendingArtists: string[];            // 아직 노래를 찾는 중인 고른 가수
@@ -362,10 +374,20 @@ interface PoolResponse {
 ```
 
 - **앨범 표지 (`server/covers.ts`):** `GET /api/cover/<songId>?size=250|500`(기본 250) → 그림 바이트(`image/jpeg` 등 보관소가 보낸 형식), `Cache-Control: max-age=604800`. 서버가 `https://coverartarchive.org/release/<cover_release>/<cover_id>-<size>.jpg`를 묻고(없으면 또는 404면 `release-group/<release_group>/front-<size>`), archive.org로 넘겨주는 리다이렉트를 따라간다(https, `coverartarchive.org`·`*.archive.org`만, 5번까지). 호스트마다 300ms 간격, 10초 제한, 5MB 이하, `image/*`이고 앞 바이트가 그림일 때만 받는다. 받은 그림은 `DATA_DIR/covers/<songId>-<size>.jpg`에 두고, "없음"은 7일 동안 `songs.cover_missing_at`에 둔다. 표지가 없거나 모르는 노래는 404 `no_cover`, 잘못된 id는 400 `bad_id`, 크기는 400 `bad_size`, 보관소를 묻지 못하거나 그림이 아닌 답이면 503 `unavailable`. `Song.cover`와 `SongBrief.cover`는 표지를 물을 수 있을 때만 `true`로 붙고(없으면 빠진다), `Song.lengthMs`는 길이를 알 때만 붙는다.
-- id는 모두 `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/`로 검사하고, 아니면 400이다. 모르는 장르와 시대, 1과 2가 아닌 강도, `MAX_ARTISTS`(12)를 넘는 가수도 400이다.
+- id는 모두 `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/`로 검사하고, 아니면 400이다. 모르는 장르와 시대, 1과 2가 아닌 강도, `MAX_ARTISTS`(12)를 넘는 가수도 400이다. `removed`는 목록이 아니면 400 `bad_removed`, 200개를 넘으면 400 `too_many_removed`, 중복은 첫 것만 남긴다.
 - **이름과 태어난 해는 서버에 보내지 않는다.** `Taste`에 없는 필드가 있으면 400으로 거절한다.
 - 브라우저가 연결을 끊으면 그 요청의 `signal`을 취소한다.
 - **캐시 상태 (`server/cache.ts`):** `GET /api/cache-stats` → `{ db: { bytes, capBytes, evictedSongs, evictedArtists, songs, songsWithInfo, lists, listRows, artists, searches, previews }, covers: { files, bytes, capBytes, evicted } | null, counts: { <영역>: { hit, stale, miss, refresh, hitRate } }, since }`. 연결한 쪽 주소가 `127.0.0.1`·`::1`일 때만 답하고, 아니면 403 `local_only`(Host 검사도 그대로). 화면은 부르지 않는다(점검용).
+
+- **음악 플랫폼 연동 (`server/connect.ts`, 17장):**
+
+```ts
+// POST /api/connect/listenbrainz/import   { user: string }  → 200 ImportResponse (src/api/types.ts)
+//   이 컴퓨터(127.0.0.1, ::1)에서만. 다른 곳은 403 local_only. 다른 플랫폼은 404 unknown_platform.
+//   user: NFC·앞뒤 공백 제거 후 1–64자, 제어 문자와 / \ 없음. 아니면 400 bad_user. 다른 항목이 있으면 400 unknown_field.
+//   오류: 404 user_not_found, 403 private, 429 busy(한 번에 하나), 503 rate_limited | unavailable | timeout (4.5의 문구)
+//   서버는 사용자 이름과 기록을 저장하지 않는다. 시간 제한 30초. 외부 요청: LB 1번, Labs 최대 2번, LB 노래 정보 최대 몇 번(100개씩)
+```
 
 ### 5.4 노래 모음 만들기 (`pool.ts`)
 
@@ -383,10 +405,11 @@ function buildPool(request: PoolRequest, catalog: Catalog, deadline: AbortSignal
 
 **3단계. 다리 놓기.** 목록이 비어 있는 출발 노래 `s`(비중 `w`)는 다음 노래에 비중 `BRIDGE_WEIGHT·w`를 똑같이 나눈다.
 1. 같은 가수의 `topSongs` 3곡
-2. `similarArtists` 앞의 `BRIDGE_ARTISTS`팀의 `topSongs` 2곡씩. 저장된 노래가 있는 가수를 먼저 쓴다.
-3. 1과 2를 합쳐 3곡보다 적으면, `s`의 가수 장르(`artists.genres`)의 `genreSeeds` 5곡
+2. `s`의 참여 가수(④ `recording.rels`, 크레딧 가수 제외) 앞의 `BRIDGE_PERFORMERS`팀의 `topSongs` 2곡씩. 저장된 노래가 있는 가수가 먼저다.
+3. `similarArtists`를 점수 ÷ 최고 점수로 줄 세우되 `s`의 장르(가수 장르, 없으면 노래·앨범·가수 태그에서 구한 장르)와 같은 장르의 가수는 2배로 센다. 앞 `BRIDGE_ARTIST_CANDIDATES`(6)팀 중 저장된 노래가 있는 가수를 먼저 두어 `BRIDGE_ARTISTS`팀의 `topSongs` 2곡씩.
+4. 위를 합쳐 3곡보다 적으면, `s`의 가수 장르(`artists.genres`)의 `genreSeeds` 5곡
 
-이 노래들과 `s`는 함께 들은 데이터가 없으므로 선을 만들지 않는다. 계산 코드가 태그로 잇는다.
+이 노래들과 `s`는 함께 들은 데이터가 없으므로 함께 들은 선은 만들지 않는다. 대신 7단계 뒤에 가수 관계를 보낸다('비아이돌 한국 노래의 근거' 장).
 
 **4단계. 후보 점수.** 목록에 나온 모든 노래의 청취 수를 `loadListens`로 받는다. `L(x)`는 청취 수(없거나 0이면 `UNKNOWN_LISTENS`)다.
 
@@ -402,16 +425,18 @@ r(b) += EXPAND_WEIGHT · r₀(a) · strength(a, b) / max_x strength(a, x)   저�
 
 목록마다 최댓값으로 나누므로, 인기 없는 노래의 목록이 전체를 차지하지 않는다.
 
-**5단계. 고르기.** 순서대로 넣고 `POOL_SIZE`에서 멈춘다.
+**5단계. 고르기.** 순서대로 넣고 `POOL_SIZE`에서 멈춘다. 요청의 `removed`는 이웃·넓히기·후보에서 뺀다(들은 곡·고른 가수·장르 곡은 그대로).
 1. `heard` 전부 → `liked` 전부 → `genre` 전부. 가수당 제한을 적용하지 않지만 개수에는 센다.
 2. 나머지는 `r` 내림차순, 같으면 id 순서. 가수당 `PER_ARTIST`곡까지.
 3. `plainTitle(제목) + plain(첫 가수)`가 같은 노래는 먼저 들어간 하나만 남긴다. 단, 들은 곡은 빼지 않는다.
 
 첫 가수는 `song_artists`의 0번이고, 아직 모르면 `mainArtist(artist)`다.
 
-**6단계. 정보 채우기.** `loadSongs`로 고른 노래의 정보를 받는다. 받지 못한 노래는 뺀다. 들은 곡이면 `missing`에 넣는다. 태그는 `chooseTags`로 모음 전체를 놓고 고른다. `chooseTags`와 `regionOf`는 ④의 응답 모양을 받으므로, DB의 행을 `{ tag: { recording, artist }, artist: { artists: [{ artist_mbid, name, area }] } }`로 되돌려 넘긴다. `region`은 저장할 때 `regionOf`로 구해 둔다.
+**6단계. 정보 채우기.** `loadSongs`로 고른 노래의 정보를 받는다. 받지 못한 노래는 뺀다. 들은 곡이면 `missing`에 넣는다. 태그는 `chooseTags`로 모음 전체를 놓고 고른다. `chooseTags`와 `regionOf`는 ④의 응답 모양을 받으므로, DB의 행을 `{ tag: { recording, artist }, artist: { artists: [{ artist_mbid, name, area }] } }`로 되돌려 넘긴다. `region`은 저장할 때 `regionOf`로 구해 둔다. 자기 태그가 `THIN_TAGS`(3)개 미만이면 앨범 태그를 합친다.
 
 **7단계. 선.** 저장된 목록 중 양쪽이 모음에 있는 것을 `CoListen`(`source < target`)으로 만든다. 같은 쌍은 하나만 남기고, 점수가 다르면 큰 것을 쓴다.
+
+**가수 관계.** 모음 안의 두 노래 중 하나라도 `edges`에 나오지 않으면(함께 들은 선이 없으면) 가수 관계를 `PoolResponse.relations`로 보낸다(`source < target`, 세기 0 초과 1 이하). 노래마다 가장 센 `RELATIONS_PER_SONG`개를 남기고, 한쪽이라도 남기면 그 쌍을 보낸다. 종류와 계산은 이 문서의 '비아이돌 한국 노래의 근거' 장.
 
 **제한 시간.** `POOL_DEADLINE_MS`가 지나면 기다리던 요청을 취소하고 그때까지 저장된 정보로 3–7단계를 마친다. 외부 요청이 실패했거나 시간이 다 되어 정보가 빠졌으면 `degraded: true`다. **저장된 정보만으로도 항상 200으로 답한다.** 단, 결과가 0곡이면 503 `no_songs`("지금은 노래를 불러올 수 없어요. 잠시 뒤에 다시 시도해 주세요.")다.
 
@@ -442,7 +467,7 @@ r(b) += EXPAND_WEIGHT · r₀(a) · strength(a, b) / max_x strength(a, x)   저�
   - 노래 순서: ① 검색어의 모든 단어가 제목이나 가수에 있는 것 → ② 변형 노래(커버, 리믹스 등. 검색어 자체에 그 단어가 있으면 변형이 아니다)는 뒤로 → ③ 제목에 없는 검색어 단어가 가수에 있는 것 먼저(`제목 가수`로 찾으면 그 가수의 노래가 처음) → ④ 제목이 같음(`(...)`, `- ...`, `feat.`를 뺀 제목 포함) → 제목이 검색어로 시작 → ⑤ 청취 수. `KOREAN_NAMES`의 한국어 가수 이름도 가수 이름으로 센다.
   - 검색어의 낱말(또는 두 낱말)이 `KOREAN_NAMES`의 한국어 가수 이름이면 외부 노래·가수 검색에는 영어 이름으로 바꿔 묻는다(`아이유 좋은날` → `IU 좋은날`). 저장된 노래는 원래 검색어와 바꾼 검색어 둘 다로 찾는다.
   - 가수 이름이 `[unknown]`, `[no artist]`, `[anonymous]`, `Various Artists` 등인 가수는 가수 검색과 `/api/artists`에 나오지 않는다. 그 가수의 노래 행은 그대로 둔다.
-- `/api/artists`: 저장된 노래가 1곡 이상인 가수 중 `artists.genres`에 고른 장르가 있는 가수. 맞는 장르의 강도 합이 큰 순서, 그다음 그 가수 노래들의 청취 수 합, 이름 순서. `limit`보다 적으면 나머지 가수로 채운다.
+- `/api/artists`: 저장된 노래가 1곡 이상인 가수 중 `artists.genres`에 고른 장르가 있는 가수. 맞는 장르의 강도 합이 큰 순서, 그다음 그 가수 노래들의 청취 수 합, 이름 순서. `limit`보다 적으면 나머지 가수로 채운다. 장르를 두 개 이상 고르면 장르마다 줄을 세워 번갈아 뽑는다(정말 좋아요는 한 차례에 2팀, 강도 → `GENRES` 순서). 여러 장르에 맞는 가수는 한 번만.
 
 ## 6. 계산 코드 변경 (`src/core`)
 
@@ -564,6 +589,20 @@ refreshPool(이유):
   settings }
 ```
 
+음악 플랫폼 연동(17장)을 쓰면 `link`가 더해진다. 연동하지 않았으면 키 자체가 없다.
+
+```ts
+{ version: 3, profile, history, settings, feedback,
+  link?: {                                // 연동했을 때만 있다
+    platform: 'listenbrainz', user: string,
+    listens: { id: string, at: number }[],  // 오래된 것부터, 최대 100, 같은 곡 연속은 한 번
+    importedAt: number | null,              // 기록 지우기 뒤에는 null
+    found: number, missed: number, scanned: number, degraded: boolean } }
+```
+
+- `history`는 이 앱에서 **직접** 누른 기록이다(출처 "직접"). `link.listens`가 **가져온** 기록이다(출처 "가져옴"). 계산과 모음 요청에는 `listensOf(history, link)`(가져온 것 → 직접, 최근 100번)를 쓴다.
+- `link`가 없거나 읽을 수 없으면 연동하지 않은 것으로 읽는다. 손상으로 보지 않는다. `version`은 3 그대로다.
+
 - **v2 → v3:** 가수 이름을 `artist-ids.json`으로 id로 바꾼다. 없는 이름은 뺀다. 기록과 설정은 그대로다. **v1 → v3:** 지금처럼 기록과 설정만 가져온다. 성공적으로 저장한 뒤 예전 키를 지운다.
 - `load`는 더는 아는 노래인지 확인하지 않고 id 형식만 확인한다. `artistNames`에 이름이 없는 가수는 뺀다.
 
@@ -572,11 +611,14 @@ refreshPool(이유):
 - 모음이 바뀌면 새 노드와 사라지는 노드가 많아진다. 남는 노드는 제자리에서 옮겨 가고, 새 노드는 부모에서 자라나고, 없어진 노드는 흐려진다. 노드를 id로 구분하는 지금 방식을 유지한다.
 - 사라지는 노드는 누를 수 없고 키보드로도 갈 수 없어야 한다.
 - 배치의 보장(선 교차 없음, 관계없는 노드를 지나지 않음, 겹침 없음)은 **새 모음으로 다시 측정한다**(9.2). 노래는 최대 150곡이고, 나에게서 바로 뻗는 가지는 최대 54개다(취향 24 + 들은 곡 30).
-- **처음 화면과 마우스 (구현 메모):** 새 모음으로 바뀔 때마다 나를 가운데에 두고 가로·세로 75%만 보인다(확대 1/0.75). 마우스(pointerType `mouse`)일 때만, 사용자가 확대·끌기·`+`/`−`를 쓰기 전까지 화면이 포인터 위치에 비례해 약 0.15초 동안 부드럽게 따라간다(`tx = (1 − k)·x`). `전체 보기`는 100%를 보여 주고 따라가기를 다시 켠다(100%에서는 움직일 것이 없다). 포인터 주변 140px에는 어안 렌즈(왜곡 2.5, 크기 최대 2.2배)가 걸리고, 선과 판정(눌림, 호버)은 그려진 위치를 쓴다. 렌즈 안의 제목은 가까운 순으로 최대 10개, 겹치면 뺀다. 키보드를 쓰면 마우스가 다시 움직일 때까지 렌즈는 꺼진다. 구현은 `src/ui/lens.ts`와 `tree.ts`.
+- **처음 화면과 마우스 (구현 메모):** 새 모음으로 바뀔 때마다 나를 가운데에 두고 가로·세로 75%만 보인다(확대 1/0.75). 마우스(pointerType `mouse`)일 때만, 사용자가 확대·끌기·`+`/`−`를 쓰기 전까지 화면이 포인터 위치에 비례해 약 0.15초 동안 부드럽게 따라간다(`tx = (1 − k)·x`). `전체 보기`는 100%를 보여 주고 따라가기를 다시 켠다(100%에서는 움직일 것이 없다). 포인터 주변 140px에는 어안 렌즈(왜곡 2.5, 크기 최대 2.2배)가 걸리고, 선과 판정(눌림, 호버)은 그려진 위치를 쓴다. 렌즈 안의 제목은 가까운 순으로 최대 10개, 겹치면 뺀다. 키보드를 쓰면 마우스가 다시 움직일 때까지 렌즈는 꺼진다. 구현은 `src/ui/lens.ts`와 `tree.ts`. 마우스가 렌즈 안에서 0.1px/ms 아래로 느려지면 렌즈와 화면 따라가기를 멈추고, 멈춘 자리에서 48px을 넘거나 1px/ms보다 빨라지면 다시 따라간다(빠른 움직임의 넘침 방지).
+- **휴대폰 배치 (구현 메모):** 세로 ≥ 가로인 화면에서는 `layout.ts`가 너비 보정(FLAT 0.72)을 쓰지 않고, 잎이 16개보다 많은 노래는 잎의 선 길이를 차례로 ×1, ×1.8, ×2.6으로 돌려 세 겹으로 놓는다. 가로가 긴 화면은 그대로. 측정은 `test/ui-layout-phone.test.ts`.
 
 ## 8. 개인정보와 출처
 
+- 화면이 이 서버에 보내는 것은 취향, 들은 노래 id, 추천에서 뺀 노래 id(최대 200개)다. 뺀 노래 id는 외부 서비스로 나가지 않는다.
 - 밖으로 나가는 것은 **검색어, 노래 id, 가수 id**뿐이다. 이름, 태어난 해, 고른 장르와 시대, 추천 결과, 여러 노래를 한 사람과 묶는 식별자는 보내지 않는다. 들은 기록을 ListenBrainz에 등록하지 않는다.
+- **음악 플랫폼 연동(17장)을 쓴 경우에만** 사용자가 입력한 ListenBrainz 사용자 이름이 이 서버를 거쳐 ListenBrainz(`api.listenbrainz.org`)에만 전달된다. 그 사용자의 공개된 최근 들은 기록 300번을 받고, 노래 id가 없는 곡은 제목과 가수 이름만 ListenBrainz Labs(`acr-lookup`)에 묻는다(사용자 이름은 보내지 않는다). 사용자 이름은 이 브라우저의 `tune:v3`(`link`)에만 저장되고, 서버는 저장하지도 로그에 남기지도 않는다. 가져온 기록(노래 id와 들은 시각)은 이 브라우저에만 저장되며 이 컴퓨터를 떠나지 않는다(노래 모음 요청에 노래 id로만 들어간다). **ListenBrainz에는 아무것도 올리지 않는다**(제출 API를 부르지 않는다). `연동 해제`나 `프로필 삭제`는 사용자 이름과 가져온 기록을 지우고, `기록 지우기`는 가져온 기록도 지운다. 토큰과 API 키는 받지도 저장하지도 않는다.
 - 화면 아래 출처 `데이터: ListenBrainz, MusicBrainz (태그 CC BY-NC-SA 3.0) · 앨범 표지: Cover Art Archive`를 유지한다.
 - 앨범 표지는 **브라우저가 아니라 이 서버가** Cover Art Archive(archive.org)에서 받는다. 나가는 것은 발매(또는 발매 그룹) id와 User-Agent뿐이고, 받은 그림은 디스크에 두어 같은 노래는 다시 묻지 않는다. 브라우저는 `/api/cover/…`만 부른다.
 - README에 적을 것: 인터넷이 필요한 때, 전달되는 정보, `.data/`를 지우면 받은 노래가 초기화된다는 것(기록과 프로필은 브라우저에 남는다), `index.html`을 직접 여는 방식은 더는 되지 않는다는 것.
@@ -649,7 +691,7 @@ DB는 임시 폴더에 새로 만든다. 아래를 차례로 하고 걸린 시�
 
 ## 12. 알려진 한계
 
-- **아이돌이 아닌 한국 노래는 추천 근거가 약하다.** 함께 들은 데이터가 거의 없어 가수와 태그로만 잇는다.
+- **아이돌이 아닌 한국 노래는 함께 들은 데이터가 거의 없다.** 태그·앨범 태그·같은 가수·참여 가수·비슷한 가수로 잇는다('비아이돌 한국 노래의 근거' 장). 비슷한 가수 목록은 인기 가수 쪽으로 쏠려 있다.
 - `creep`처럼 흔한 제목만 검색하면 원하는 노래가 바로 나오지 않을 수 있다. 가수 이름을 함께 넣으면 나온다.
 - 가수의 노래는 100곡까지만 살펴보므로 가장 유명한 노래가 빠질 수 있다.
 - Labs는 실험용 서비스라 주소가 바뀌거나 없어질 수 있다. `sources.ts`만 고치면 되도록 분리해 둔다.
@@ -664,12 +706,13 @@ DB는 임시 폴더에 새로 만든다. 아래를 차례로 하고 걸린 시�
 - **저장:** `previews` 표(`preview.ts`가 `CREATE TABLE IF NOT EXISTS`로 만든다). 미리듣기가 있으면 30일, 없으면 7일 동안 다시 묻지 않는다. 실패는 저장하지 않는다.
 - **밖으로 나가는 것:** 서버에서는 노래 제목과 가수 이름만 Apple로 간다. 브라우저는 ▶를 누른 뒤에만 Apple 서버에서 소리 파일을 직접 받는다(브라우저가 이 컴퓨터 밖으로 보내는 유일한 요청). 사용자 정보는 어디에도 보내지 않는다.
 - **화면 (`src/ui/preview.ts`, `preview.css`):** 추천 목록의 행과 노래 설명 화면에 둥근 ▶/■ 버튼(`<제목> 10초 미리듣기` / `미리듣기 멈추기`). 누르기 전에는 아무것도 받지 않는다. 누르면 회전 표시 → `HTMLAudioElement`로 처음부터 10초, 0.5초 페이드 인, 1초 페이드 아웃, 고리 진행 표시. 한 번에 한 곡, 다시 누르면 멈춤, 노래가 추천에서 빠지거나 페이지가 가려지면 멈춤. 미리듣기가 없으면 버튼을 `aria-disabled`로 흐리게 하고 제목을 `미리듣기가 없어요`로 바꾼다(초점은 유지). 오류는 패널 아래 한 줄로 알린다. 설명 화면에만 `전체 듣기`(trackUrl, 새 탭, `rel="noopener noreferrer"`). 출처 줄에 `미리듣기: iTunes`.
+- **재생 바 (`src/ui/playbar.ts`):** 미리듣기 플레이어의 `onChange`(곡, 불러오는 중/재생 중, 초)를 그대로 보여 준다. ■ 멈추기, 빈 상태의 ▶는 새 공식 1위, ⏮/⏭는 새 공식 목록 순서(끝에서 꺼짐), 일시정지·음량·자동 다음 곡 없음. 미리듣기가 없는 서버면 재생 바를 붙이지 않는다. 휴대폰에서는 페이지 끝 블록이고, 보이는 동안 알림을 그 위로 올린다(`--playbar-lift`).
 - **들은 기록이 아니다:** 재생은 기록, 노래 모음 요청, 추천 계산 어느 것도 바꾸지 않는다.
 - **테스트:** `test/server-preview.test.ts`(실제 iTunes 답 2개를 기록한 `test/fixtures/itunes/`로 고르기 규칙, 저장, 잘못된 id, 3.1초 간격), `test/ui-preview.test.ts`(한 번에 한 곡, 가짜 시계로 10초 뒤 멈춤, 없을 때 흐려짐, 기록 불변).
 
 ## 14. 추천 조정 피드백 (위로·아래로·삭제)
 
-사용자 요청: 추천 5곡의 순서를 오르내리고 삭제할 수 있게 하고, 그 조정을 가중치에 반영한다. 계산은 모두 `src/core/feedback.ts`(순수 함수, 결정적)와 `recommend.ts`에 있다. **서버에는 아무것도 보내지 않는다**(노래 모음 요청은 그대로).
+사용자 요청: 추천 5곡의 순서를 오르내리고 삭제할 수 있게 하고, 그 조정을 가중치에 반영한다. 계산은 모두 `src/core/feedback.ts`(순수 함수, 결정적)와 `recommend.ts`에 있다. **서버에는 뺀 곡 id만 보낸다**(모음에서도 뺀다. 옮긴 기록은 보내지 않는다).
 
 - **화면 (`src/ui/panel.ts`, `feedback.css`):** 추천 목록(새 공식, 비교가 아닐 때)의 줄마다 `위로`(▲) · `아래로`(▼) · `삭제`(×) 버튼. 1위의 `위로`, 마지막 줄의 `아래로`는 `aria-disabled`(초점은 유지). 이름표: `'제목' 한 칸 위로`, `'제목' 한 칸 아래로`, `'제목' 추천에서 빼기`. 누르면 바로 다시 계산하고 그래프는 `adjust`로 움직이며, 초점은 옮겨진 곡의 같은 버튼에 남는다(빠진 곡이면 그 자리의 다음 줄). 삭제하면 아래 알림 `'제목' 추천에서 뺐어요.`(제목이 영어일 수 있어 뒤에 조사를 붙이지 않는다, app.ts TEXTS) + `되돌리기`가 5초 동안 보인다. **최종 선택 카드에는 조작을 두지 않는다**(카드는 흘러가는 감상 화면이고, 목록과 같은 곡을 보여 주므로 한 곳에서만 고친다).
 - **저장 (`storage.ts`):** `tune:v3`에 `feedback: { removed: SongId[], moves: { id, from, to, at, other, after }[] }`를 더한다. `from`/`to`는 그때의 순위(1~5), `other`는 자리를 바꾼 곡, `at`은 시각(ms, 기록용; 계산에는 순서만 쓴다), `after`는 그때 가장 최근에 들은 곡(없으면 null; 아래 고정 규칙). 각각 최근 200개. 없거나 잘못된 값은 빈 피드백으로 읽는다(예전 데이터 호환). `기록 지우기`는 피드백도 함께 지우고 `되돌리기`는 둘 다 되살린다(새 출발이라는 뜻이 같고, 메뉴가 늘지 않는다). `프로필 삭제`는 전부 지우고, `취향 다시 고르기`는 피드백을 남긴다. 삭제한 곡을 직접 들으면(그래프에서 누르면) 그 곡은 삭제 목록에서 빠진다.
@@ -685,5 +728,150 @@ DB는 임시 폴더에 새로 만든다. 아래를 차례로 하고 걸린 시�
   - **방금 옮긴 두 곡 고정:** 가장 최근 순서 기록의 `after`가 지금 가장 최근에 들은 곡과 같으면(그 뒤로 들은 곡이 없으면) 승자를 `min(from, to)`위에, 패자를 바로 다음에 놓고, 나머지 자리는 그 둘을 뺀 MMR로 채운다. 그래서 `위로`·`아래로` 한 번은 정확히 한 칸만 움직이고, 가중치 변화는 그 아래 자리나 새로 들어오는 곡으로 보인다. 노래를 하나 더 들으면 고정은 풀리고 쌍(순서 규칙)과 가중치만 남는다. 확인(실제 노래 모음, 2~5위 곡을 하나씩 위로): 고정 없이는 패자가 5곡에서 빠지거나 이웃 곡이 끼어들어 순위 숫자가 그대로인 경우가 있었고, 고정하면 네 경우 모두 정확히 한 칸이었다. 같은 기록이면 늘 같은 결과다.
 - **점수 내역:** 피드백이 그 곡의 점수나 순위를 바꿨으면 5단계 아래에 `피드백 반영` 항목을 더한다(`Breakdown.feedback`): 취향 배율 변화(전 → 후), 올린 곡에서 온 몫, 내린 곡 감점, 직접 정한 순서. 두 자리로 보아 바뀐 것이 없으면 항목을 숨긴다. 여러 곡 종합의 출발점 목록에는 `위로 올린 곡`이 함께 나온다.
 - **손 계산 예(5.9의 네 곡, [A] 들음, 취향 없음):** B 삭제 → `r = 0.3`, `f = 0.2·0.3/1.3 = 0.0462`, `profile' = (0.9169, −0.0277) → (0.9169, 0)`으로 방향이 같아 C, D 점수는 그대로(V 0.2069, 0.0592), 추천 [C, D], D 점수 `0.7·√(0.0592/0.2069) − 0.3·0.8 = 0.1344`. C를 B 위로 → `m = 0.25`, `f = 0.04`, B ×0.96, `profile' = (0.984, 0.032)`라 D의 배율 1 → 1.065, 순서 [C, B, D].
-- **나중에(서버 담당과 함께):** 노래 모음 요청에 삭제한 곡 id를 보내 모음에서 빼고 빈자리를 다른 곡으로 채우기(노래 id만 보내므로 8장 원칙 유지). 지금은 화면에서만 뺀다.
+- **나중에(서버 담당과 함께):** 노래 모음 요청에 삭제한 곡 id를 보내 모음에서 빼고 빈자리를 다른 곡으로 채우기(노래 id만 보내므로 8장 원칙 유지). (완료, 2026-12-26)
 - **테스트:** `test/core-feedback.test.ts`(삭제곡 제외, 되돌리기, 결정성, 상한, 손 계산 예), `test/ui-storage.test.ts`(저장·예전 데이터), `test/ui-feedback.test.ts`(버튼, 키보드, 이름표, 되돌리기, 기록 지우기).
+
+## 15. 비아이돌 한국 노래의 근거와 서버 정리 (2026-12-26)
+
+**문제.** 아이돌이 아닌 한국 노래(밤편지, 벚꽃 엔딩, 사건의 지평선 등)는 Labs `similar-recordings`가 0개이고(9곡 모두), 태그도 가수 태그 1개가 대부분이라 그래프에서 떨어져 있었다. 추천 근거가 0이었다.
+
+**측정 (2026-12-26, 요청 사이 1.2초, 개인정보 없음).** 아래는 ④ 응답에 **이미 있었지만 버리던** 것이다.
+
+| 확인한 것 | 결과 |
+|---|---|
+| ④ `tag.release_group` (앨범 태그) | 사건의 지평선 `k-pop, pop`, 벚꽃 엔딩 `rock, indie rock, folk rock, k-pop`. 없는 곡도 많다 |
+| ④ `recording.rels` (참여 가수) | 벚꽃 엔딩: `장범준` 등 6명. 형식 `{ artist_mbid, artist_name, type, instrument? }` |
+| Labs `similar-artists` | 인기 가수 쪽으로 쏠린다(버스커 버스커: 채지연 44, BIGBANG 42, IU 39 … 10cm 27). 장르가 같은 가수를 앞으로 당기면 낫다 |
+| MB `artist-rels` | 쓰지 않는다(503이 잦고 가수마다 한 번 더 불러야 한다). ④의 `recording.rels`로 대부분 같은 정보를 얻는다 |
+| 오프라인 `.cache/metadata` 1958곡 | 앨범 태그 있는 곡 1733, 참여 가수 있는 곡 1031 |
+
+**근거 네 가지 (새 외부 주소 없음).**
+
+| 근거 | 출처 | 들어가는 곳 |
+|---|---|---|
+| A. 앨범 태그 | ④ `tag.release_group` | 자기 태그가 3개 미만인 노래의 태그에 합친다 → 태그 유사도, 장르 |
+| B. 참여 가수 | ④ `recording.rels` (`vocal`·`instrument`·`performer`) | 다리 놓기에 참여 가수 2팀 × 2곡, 가수 관계 `member`. `songs.performers`에 저장 |
+| C. 비슷한 가수 순서 보정 | 저장된 ③과 `artists.genres` | 다리 놓기에서 점수 ÷ 최고 점수 × (장르가 같으면 2배) |
+| D. 가수 관계 선 | 서버가 모음 안에서 계산 | `PoolResponse.relations` → 그래프 선, MMR 유사도, 점수 내역 |
+
+**가수 관계 (`server/evidence.ts` `buildRelations`).**
+
+| kind | 뜻 | 세기 | 무게 (`RELATION_WEIGHT`) |
+|---|---|---|---|
+| `artist` | 두 노래에 같은 가수가 크레딧에 있다(피처링 포함) | 1 | 0.6 |
+| `member` | 한 노래의 참여 가수가 다른 노래의 크레딧 가수다 | 1 | 0.5 |
+| `similar` | 한 노래의 주 가수의 비슷한 가수 목록(③)에 다른 노래의 주 가수가 있다 | 점수 ÷ 그 목록의 최고 점수 | 0.5 |
+
+선의 값 = 무게 × 세기. 한 쌍에 여러 종류가 있으면 값이 큰 하나(같으면 `artist` → `member` → `similar` 순). 노래마다 `RELATIONS_PER_SONG`(6)개만 남기고, 한쪽이라도 남기면 그 쌍을 보낸다.
+
+**그래프 규칙 (`src/core/graph.ts`).** 가수 관계는 **두 노래 중 하나라도 함께 들은 선이 없을 때만** 쓴다. 둘 다 있으면 지금 공식 그대로다(아이돌 노래 추천은 바뀌지 않는다). 그 쌍의 가중치는 `w = max(tagSim, 무게 × 세기)`. 관계 쌍은 후보 쌍(4단계)에 들어가고, 떨어진 묶음 잇기(7단계)에서도 `tagSim > 0`이거나 관계가 있으면 쓴다. MMR의 유사도도 `max(태그 또는 함께 들은 값, 관계 값)`이라 태그 없는 같은 가수 두 곡이 5곡에 함께 들어가지 않는다. 관계가 없으면 모든 결과가 이전과 같다. `Link.relation`, `Breakdown.link.relation`으로 점수 내역에 까닭을 적는다(같은 가수의 노래라서 / 연주나 노래로 참여한 가수의 노래라서 / 비슷한 가수의 노래라서 이어졌어요). 나무에서는 함께 들은 데이터가 없는 선이므로 점선이다.
+
+**손 계산 예 (`test/core-relations.test.ts`).** 노래 A, B(같은 가수), C(다른 가수), D(떨어짐). 관계 A–B artist 1, A–C similar 0.5. 선: A–B `0.6`, A–C `0.5 × 0.5 = 0.25`. 취향 없이 A를 들었을 때 α = 0.25: `V_A = 0.25 / (1 − 0.75²) = 4/7`, `V_B = 0.75 · V_A · 0.6/0.85 = 36/119 ≈ 0.3025`, `V_C = 15/119 ≈ 0.1261`. 추천 [B, C].
+
+**`removed` (뺀 곡).**
+- 요청 `PoolRequest.removed?: string[]`, 최대 `MAX_FEEDBACK`(200), 형식은 다른 id와 같다. 뺀 곡이 없으면 키를 보내지 않는다. 중복은 서버가 첫 것만 남긴다.
+- 서버는 뺀 곡을 이웃, 넓히기, 후보에서 뺀다. **들은 곡, 고른 가수의 노래, 장르 대표곡은 빼지 않는다**(화면이 어차피 추천에서 뺀다).
+- 노래 모음 결과를 저장하는 캐시가 없으므로 `removed`는 어떤 캐시 키에도 들어가지 않는다. 외부 요청 본문에도 들어가지 않는다(외부로 "뺐다"는 사실이 나가지 않는다). 옮긴 기록(`moves`)은 보내지 않는다.
+- 화면은 모음을 요청할 때마다 `feedback.removed`의 최근 200개를 함께 보낸다. 빼기 자체는 모음을 다시 받지 않는다. 빼고 5초 안에 다른 노래를 들어 새 모음이 오면, 그 뒤 되돌린 곡은 그 모음에 없을 수 있다. 다음 모음부터 다시 나온다.
+
+**가입 가수 번갈아 뽑기.** 원인은 서버 정렬이었다: "맞는 장르 강도 합 → 청취 수 → 이름"으로 줄을 세우고 `limit`에서 자르면, K-pop 정말 좋아요 2 + 록 좋아요 1에서 K-pop 가수 136팀이 120칸을 다 채웠다(기본 노래 DB로 확인: 처음 24팀 중 록 1팀). 지금은 장르마다 줄을 세워 번갈아 뽑는다(정말 좋아요는 한 차례에 2팀). 화면(`signup.ts`)은 그대로다.
+
+**서버가 채워지는 동안 추천이 조금 바뀜: 고치지 않는다.** 같은 저장 상태와 같은 요청이면 모음은 같다(정렬은 모두 값 → id 순서, 무작위 없음). 바뀌는 것은 저장 상태가 바뀌어서다(뒤에서 받은 유사곡 목록, 청취 수, 가수의 노래, 시간 안에 오지 않은 답). 이것은 추천을 낫게 만드는 새 정보다. 막으려면 모음 결과를 저장하고 새 정보를 무시해야 하는데, 좋아진 추천이 늦게 보이고 언제 버릴지 정하는 규칙이 새로 생긴다. 얻는 것보다 잃는 것이 커서 고치지 않고, "채워지면 멈춘다"를 `test/server-pool.test.ts`의 회귀 테스트로 고정한다.
+
+**기본 노래 데이터.** `npm run bootstrap`으로 다시 만들었다(네트워크 없음, `.cache/` 사용). 바뀐 것은 새 키(`performers`, `tags.release_group`)뿐이다. `SCHEMA_VERSION`은 6이다.
+
+**테스트.** `test/core-relations.test.ts`, `test/server-evidence.test.ts`(가짜 세계의 손 계산), `test/server-removed.test.ts`, `test/server-search.test.ts`(번갈아 뽑기), `test/server-pool.test.ts`(채워지면 멈춘다), `test/ui-client-relations.test.ts`, `test/ui-relation-panel.test.ts`, `test/ui-feedback.test.ts`.
+
+## 16. 리캡과 장르 영역 (2026-12-26)
+
+백로그 4번(리캡)과 5번(장르 그룹 영역). 계산은 `src/core/recap.ts`, `src/core/groups.ts`(DOM 없음), 화면은 `src/ui/recap.ts`, `src/ui/groups.ts`. 서버와 API는 바꾸지 않는다.
+
+### 16.1 리캡 (프로필 메뉴 `리캡 보기`, 모달 창)
+
+| 항목 | 결정 |
+|---|---|
+| 셈 | 단순 횟수(최근 가중치 없음). 들은 기록은 `cleanHistory`와 같은 정리(연달아 같은 곡은 한 번, 최근 100번). 메뉴의 `들은 기록 N`과 같은 기준 |
+| 노래 정보 | 이 탭에서 받은 모음들의 노래를 합친 맵(`heardSongs` = 들은 곡 + 지금 모음). 정보가 없는 들은 곡은 세지 않고 `들은 기록 N번 중 노래 정보가 남아 있는 M번을 셌어요`로 알린다(서버는 최근 들은 서로 다른 30곡만 모음에 넣으므로 새로고침 뒤 오래된 기록은 빠질 수 있다) |
+| 가수 | `Song.artists`의 id로 센다. 함께 부른 가수도 한 번씩. 이름이 비었거나 `[unknown]`이면 뺀다. 이름은 가장 최근 들은 곡의 표기 |
+| 앨범 | 키 = `앨범 이름(앞뒤 공백 제거, 소문자)` + `\|` + `주 가수 id`. 앨범이 없으면 뺀다 |
+| 시대 | `eraOf(releaseDate)`, 라벨은 `ERAS`. 날짜가 없으면 뺀다 |
+| 장르 | 곡마다 1을 `genresOf`의 장르에 `genreFit` 비율로 나눈다(`genreShares`와 같은 방식). 장르가 없으면 뺀다 |
+| 보여 주는 값 | 가수·노래·앨범은 `N번`, 장르·시대는 비율 `N%`(`percents`, 합 100) |
+| 순서 | 횟수 큰 순. 같으면 가수·노래·앨범은 더 최근에 들은 쪽, 장르는 `GENRES` 순, 시대는 `ERAS` 순, 그래도 같으면 키 오름차순. 항목마다 최대 10개 |
+| 접근성 | 순서 목록. 화면 낭독기는 `1위 BTS 12번`, `1위 K-pop 42퍼센트` 한 줄만 읽고 보이는 줄은 `aria-hidden` |
+
+손 계산 예(`test/core-recap.test.ts`): 기록 `[a1, a1, b1, ghost, a2, a1, u1, b1]`에서 모르는 곡(`ghost`)을 빼고 연달아 같은 곡을 한 번으로 치면 `[a1, b1, a2, a1, u1, b1]`, 6번(모두 알려졌다고 치면 `total` 7). 노래: b1 2번(마지막 5), a1 2번(마지막 3)이라 `b1, a1, u1, a2`. 가수: Alpha(a1, a2, a1) 3번, Beta(b1, a2, b1) 3번, `[unknown]` 제외, 마지막이 더 최근인 Beta가 위. 시대: 2010년대 3, 90년대 2 → 60%, 40%. 장르: a1 재즈 1 ×2, b1 재즈 .5 + 록 .5 ×2, a2 록 1 → 재즈 3, 록 2 → 60%, 40%.
+
+### 16.2 장르 영역
+
+| 항목 | 결정 |
+|---|---|
+| 주 장르 | 노래의 `genresOf(vector)[0]`(벡터는 지금 모음의 `vectorsOf`). 장르가 없는 노래와 나(ME)는 넣지 않는다 |
+| 묶기 | 장르마다 단일 연결(두 노래 중심 거리가 `link` 이하이면 같은 덩어리, 사슬 포함). `link = clamp(1.4·√(W·H/n), 40, 110)` px(확대 전 좌표). 3곡 이상(`MIN_GROUP`)만 |
+| 모양 | 덩어리의 노래마다 반지름 `r = link/2 + 8`인 원. 한 덩어리의 원들은 `opacity .12`인 `<g>` 하나에 불투명 채움으로 그려 덩어리 안 겹침이 진해지지 않는다. 테두리 없음 |
+| 색 | 12장르 고정 표(`GROUP_COLORS`): K-pop #0072B2, 팝 #E05AA8, 록 #8C5A2B, 얼터너티브·인디 #7B4FC9, 힙합 #E3C200, R&B·소울 #E06A00, 일렉트로닉·댄스 #00A6B8, 재즈 #2B3A8C, 컨트리·포크 #8A9A2B, 메탈 #4A4F57, 레게 #2E9E4F, 발라드·싱어송라이터 #7FC4F0. 빨강 계열 없음, 이름 글자색은 흰 바탕 4.5:1 이상. 색약 모의에서 가장 가까운 쌍이 9 이상이라 이름을 늘 함께 적는다 |
+| 이름 | 덩어리마다 장르 이름 하나(가장 위 원의 위 가장자리에서 14px 아래, 11px 굵게, 흰 테두리). 화면 안으로 당기고, 먼저 놓은(큰 덩어리) 이름과 겹치면 뺀다. `label` 클래스는 쓰지 않는다(누르기 판정이 그 클래스를 본다) |
+| 순서 | 큰 덩어리부터(곡 수 내림차순 → `GENRES` 순 → 첫 id) |
+| 층 | `<svg>`의 첫 자식(선보다 뒤). `aria-hidden`, `pointer-events: none`. 누르기, 돋보기, 키보드를 막지 않는다 |
+| 확대·끌기 | 층 전체에 `translate scale` 하나, 이름은 `scale(1/k)`로 글자 크기 유지 |
+| 돋보기 | 영역은 움직이지 않는다 |
+| 애니메이션 | 새 장면이 움직이기 시작하면 즉시 숨기고(`data-moving`), `finish()`에서 새 장면의 최종 위치로 다시 계산한 영역을 0.2초에 걸쳐 보인다. 노드 위치는 바뀌지 않는다 |
+| 켜기/끄기 | 그래프 아래 `장르 영역` 버튼(`aria-pressed`), 기본 켜짐. 끄면 `tune:groups`에 `"off"`, 켜면 키를 지운다(개인정보 아님, 프로필 삭제와 무관) |
+| 범례 | `표시 설명` 팝업에 12장르 색 견본과 한 줄 설명 |
+
+- **테스트:** `test/core-recap.test.ts`(손 계산 예), `test/core-groups.test.ts`(거리 공식, 단일 연결, 3곡, 입력 불변, 150곡 시간), `test/ui-recap.test.ts`, `test/ui-groups.test.ts`(층, 색, 저장, 노드 위치 불변, 앱 연결).
+
+## 17. 음악 플랫폼 연동 (2026-12-26)
+
+구현 지시서: `docs/impl/D-platform-connect.md`. 프로필 메뉴 `연동하기`에서 다른 서비스의 들은 기록을 가져와 추천에 반영한다. 동작하는 것은 ListenBrainz 하나다.
+
+### 17.1 결정
+
+| 항목 | 결정 | 이유 |
+|---|---|---|
+| 동작하는 연동 | **ListenBrainz 하나** | 공개된 들은 기록을 사용자 이름만으로, 키 없이 받을 수 있다 |
+| Last.fm | **준비 중** | 2026-12-26 현재 API 약관이 **유료 Pro 계정**을 요구하고, 데이터는 "임시 저장"만 허락하며, 사용 상한(50MB)과 AI·머신러닝 개발 금지 조항이 있다 |
+| ListenBrainz 토큰 | 받지 않는다 | 기록 읽기에는 필요 없다. 저장할 비밀값이 없어야 지우기와 개인정보가 단순하다 |
+| 사용자 이름 저장 위치 | 브라우저의 `tune:v3`(`link`)에만 | `프로필 삭제` 한 번으로 모두 지워지고, 서버는 사용자를 기억하지 않는다 |
+| 서버 저장 | 새 표 없음, `SCHEMA_VERSION` 그대로 | 서버는 기록을 받아 노래를 맞춘 뒤 돌려주기만 한다. 맞춘 노래 정보는 기존 `songs` 표(캐시)에 들어간다 |
+| 읽는 기록 수 | 최근 300번을 한 번의 요청으로 | |
+| 가져오는 기록 수 | 노래를 찾은 것 중 최근 100번까지 | 들은 기록 한도가 100(`MAX_HISTORY`)이고, 서버 모음은 최근 30곡만 쓴다 |
+| 이름으로 찾기 | 서로 다른 곡 100개까지, Labs `acr-lookup`에 50개씩 | 한 번에 여러 곡을 물을 수 있다 |
+| 기록 합치기 | 가져온 기록(시각 순) 다음에 직접 들은 기록, 합쳐서 최근 100번 | 기존 기록에는 시각이 없다. 앱에서 직접 누른 것이 지금의 뜻이므로 더 최근으로 친다 |
+| 다시 가져오기 | 이전에 가져온 기록을 통째로 바꾼다 | 중복이 생기지 않는다 |
+
+### 17.2 플랫폼 확인 결과 (확인일 2026-12-26)
+
+| 플랫폼 | 들은 기록 API | 결정 | 출처 |
+|---|---|---|---|
+| ListenBrainz | `GET /1/user/{이름}/listens?count=N`. 최신순, 기본 25, 최대 1000. 없는 사용자는 404. 토큰 없이 공개 사용자에게 200. 응답 헤더에 `X-RateLimit-*` | **사용** | [API 문서](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html) |
+| ListenBrainz Labs `acr-lookup` | `POST labs.api.listenbrainz.org/acr-lookup/json`. 본문 `[{artist_credit_name, recording_name}, …]`. 못 찾은 행은 답에 없다. 키 없음 | **사용**(이름으로 찾기) | [Labs](https://labs.api.listenbrainz.org/acr-lookup) |
+| ListenBrainz `metadata/lookup` | `Authorization: Token` 필요 | 쓰지 않음 | [문서](https://listenbrainz.readthedocs.io/en/latest/users/api/metadata.html) |
+| Last.fm | `user.getRecentTracks`, `api_key` 필수. 약관상 Pro 계정 필수, 임시 저장만, 50MB 상한, AI·ML 개발 금지 | 준비 중 | [약관](https://www.last.fm/api/tos) |
+| Spotify | `GET /v1/me/player/recently-played`(최근 50곡). 2026-02부터 개발 모드는 Premium, 5명까지, 공개하려면 심사 | 준비 중 | [공지](https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security) |
+| Apple Music | `GET /v1/me/recent/played/tracks`. 유료 개발자 프로그램과 사용자 토큰 필요, 요청당 10개 | 준비 중 | [문서](https://developer.apple.com/documentation/applemusicapi/get-v1-me-recent-played-tracks) |
+| YouTube Music | 공식 공개 API 없음(이번에 새로 확인하지 못함) | 준비 중 | — |
+| 멜론, 지니, FLO, 벅스 | 공개 개발자 API 문서를 찾지 못함(없다는 공식 발표도 못 찾음) | 준비 중 | — |
+| Deezer | OAuth. 2025-06 커뮤니티 공지로 API 이용이 막힘. 약관이 데이터베이스 구축·AI 사용을 금지(2.1) | 준비 중 | [약관](https://developers.deezer.com/termsofuse) |
+
+### 17.3 맞추는 규칙 (`server/connect.ts`)
+
+1. ListenBrainz가 준 노래 id(`mbid_mapping.recording_mbid`, 없으면 `additional_info.recording_mbid`)를 노래 정보(④)로 확인한다. 정보가 있으면(모르는 id가 아니면) 그 곡이다.
+2. id가 없거나 모르는 id면, 저장소에서 `plainTitle(제목)`과 `plain(주 가수)`가 같은 노래를 찾는다.
+3. 그래도 없으면 최근 곡부터 100곡까지 Labs `acr-lookup`에 50곡씩 묻는다.
+4. 이름으로 찾은 곡도 노래 정보를 받아 확인한다. 못 받은 곡은 찾지 못한 곡이다.
+5. 최근 기록부터 노래를 찾은 기록 100번이 될 때까지를 "살펴본 범위"로 한다. `found` = 그 안에서 찾은 서로 다른 노래 수, `missed` = 그 안에서 못 찾은 서로 다른 곡(제목 + 주 가수) 수.
+6. 2–4단계의 외부 요청이 실패하거나 시간이 다 되면 그때까지 찾은 것으로 답하고 `degraded: true`.
+
+오류: 404 → `user_not_found`, 401·403 → `private`, 한 번에 하나만(`busy`, 429), 차단 페이지·429·5xx가 재시도 뒤에도 계속되면 `rate_limited`, 연결 실패·이해 못 할 답은 `unavailable`, 30초 초과는 `timeout`. 서버 로그에는 호스트, 상태, 시간만 남고 사용자 이름은 없다.
+
+### 17.4 추천에 미치는 영향
+
+- 가져온 기록은 `app.ts`의 `counted()`(가져온 것 → 직접 들은 것, 최근 100번)로 `basis`, 노래 모음 요청의 `history`, 리캡, 메뉴 숫자에 들어간다. 계산은 직접 들은 기록과 똑같이 한다(최근일수록 무겁게, `DECAY`). `history`는 이 앱에서 직접 누른 기록만 뜻한다.
+- 서버 모음은 최근 서로 다른 30곡만 쓰므로, 직접 들은 곡이 30곡을 넘으면 가져온 기록은 모음에 거의 영향이 없다. 가입 직후처럼 직접 들은 곡이 적을 때 가장 크게 반영된다.
+- 직접 들은 곡이 없으면 `방금 들은 곡`은 가져온 기록의 마지막 곡이다. 가져온 곡도 그래프에서는 `전에 들은 곡`으로 보인다(따로 표시하지 않는다).
+- `기록 지우기`는 가져온 기록도 지우고(연결은 남음) `되돌리기`로 돌아온다. 같은 계정이 아직 연결되어 있을 때만 돌아온다. `프로필 삭제`는 연동 정보를 지운다.
+
+### 17.5 테스트
+
+`test/server-connect.test.ts`(맞추기, 오류, 호스트 간격, 로그에 이름 없음, 주소), `test/ui-listens.test.ts`(저장 호환, 합치기), `test/ui-client-connect.test.ts`(주소, 답 검사, 시간 제한 2배), `test/ui-connect.test.ts`(창, 키보드, 가져오기·취소·해제, 기록 지우기·되돌리기).

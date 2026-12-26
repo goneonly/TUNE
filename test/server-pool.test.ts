@@ -410,3 +410,27 @@ describe('pool: no variants, no [unknown]', () => {
     for (const n of [3, 4, 5]) expect(got, `song ${n}`).not.toContain(sid(n));
   });
 });
+
+describe('pool: while the store fills', () => {
+  it('changes only while lists come in, and stops changing once they are stored', async () => {
+    const t = setup();
+    addSong(t.world, 1, 1, { listens: 100 });
+    // song 1 lists songs 2..12; each of those lists two songs of its own
+    for (let n = 2; n <= 12; n++) {
+      addSong(t.world, n, n, { listens: 100 });
+      addSong(t.world, 100 + 2 * n, 100 + 2 * n, { listens: 100 });
+      addSong(t.world, 101 + 2 * n, 101 + 2 * n, { listens: 100 });
+      t.world.similar.set(sid(n), [{ id: sid(100 + 2 * n), score: 50 }, { id: sid(101 + 2 * n), score: 40 }]);
+    }
+    t.world.similar.set(sid(1), Array.from({ length: 11 }, (_, i) => ({ id: sid(i + 2), score: 100 - i })));
+    const service = createPoolService(t.catalog);
+    const build = () => t.clock.until(service.build(request([sid(1)]), new AbortController().signal));
+    const first = await build();
+    await t.clock.advance(120_000); // the lists handed to the background arrive
+    const second = await build();
+    await t.clock.advance(120_000);
+    const third = await build();
+    expect(JSON.stringify(second)).not.toBe(JSON.stringify(first));
+    expect(JSON.stringify(third)).toBe(JSON.stringify(second));
+  });
+});

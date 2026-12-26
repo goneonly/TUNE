@@ -2,6 +2,7 @@
 import { ID_PATTERN } from '../api/types';
 import { DEFAULT_SETTINGS, MAX_FEEDBACK, MAX_HISTORY, SETTING_RANGES, type Feedback, type Move, type Settings } from '../core/types';
 import artistIds from '../data/artist-ids.json';
+import { cleanLink, type Link } from './listens';
 import { cleanProfile, isRecord, type Profile } from './profile';
 
 export const STORAGE_KEY = 'tune:v3';
@@ -16,7 +17,8 @@ export const LEGACY_KEYS: readonly string[] = [RENAMED_KEY, V2_KEY, OLD_KEY];
 const VERSION = 3;
 
 /** feedback: the adjustments of the recommendations (live catalog docs 14); left out, it is saved empty. */
-export interface Saved { profile: Profile | null; history: string[]; settings: Settings; feedback?: Feedback }
+/** link: the connected platform and its imported listens (docs/impl/D-platform-connect.md); left out when there is none. */
+export interface Saved { profile: Profile | null; history: string[]; settings: Settings; feedback?: Feedback; link?: Link | null }
 /**
  * ok = read, or nothing there yet; imported = listens from before there were profiles;
  * damaged = something was stored but the history could not be read; no-profile = only the profile could not be read;
@@ -24,7 +26,7 @@ export interface Saved { profile: Profile | null; history: string[]; settings: S
  */
 export type LoadStatus = 'ok' | 'imported' | 'damaged' | 'no-profile' | 'blocked';
 /** migrated: the data came from an older version, so it should be saved again in the new one. */
-export type Loaded = Saved & { feedback: Feedback; status: LoadStatus; migrated: boolean };
+export type Loaded = Saved & { feedback: Feedback; link?: Link; status: LoadStatus; migrated: boolean };
 type StorageSource = () => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /** Adds one listen. Pressing the song that is already the latest changes nothing. */
@@ -118,13 +120,15 @@ export function load(source: StorageSource, ids: Readonly<Record<string, string>
   const status = lost ? 'damaged' : isOld ? (history.length ? 'imported' : 'ok') : profile ? 'ok' : 'no-profile';
   // Only version 3 can have adjustments.
   const feedback = cleanFeedback(version === 3 ? data.feedback : null);
-  return { profile, history, settings, feedback, status, migrated: found > 0 && status !== 'damaged' };
+  // A link that cannot be read is no damage: the rest still loads, as if nothing was connected.
+  const link = version === 3 ? cleanLink(data.link) : null;
+  return { profile, history, settings, feedback, ...(link ? { link } : {}), status, migrated: found > 0 && status !== 'damaged' };
 }
 
 /** Returns false when the browser refused to save. From here on the older entries are no longer needed. */
-export function save(source: StorageSource, { profile, history, settings, feedback = { removed: [], moves: [] } }: Saved): boolean {
+export function save(source: StorageSource, { profile, history, settings, feedback = { removed: [], moves: [] }, link = null }: Saved): boolean {
   try {
-    source().setItem(STORAGE_KEY, JSON.stringify({ version: VERSION, profile, history, settings, feedback }));
+    source().setItem(STORAGE_KEY, JSON.stringify({ version: VERSION, profile, history, settings, feedback, ...(link ? { link } : {}) }));
     for (const key of LEGACY_KEYS) source().removeItem(key);
     return true;
   } catch {

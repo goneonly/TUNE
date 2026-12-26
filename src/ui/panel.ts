@@ -4,12 +4,12 @@
  */
 import type { PreviewResponse } from '../api/types';
 import {
-  FEEDBACK, ME, SETTING_RANGES, type Breakdown, type Recommendation, type Result, type Settings, type Strength, type TasteSong,
+  FEEDBACK, ME, SETTING_RANGES, type Breakdown, type Recommendation, type RelationKind, type Result, type Settings, type Strength, type TasteSong,
 } from '../core/types';
 import { h, setAttrs, svg, syncRows } from './dom';
 import './feedback.css';
 import { eraLabel, genreLabel, reasonText, STRENGTH_LABELS, type Profile } from './profile';
-import { createPreviewPlayer, PREVIEW_TEXTS } from './preview';
+import { createPreviewPlayer, PREVIEW_TEXTS, type PreviewNow } from './preview';
 import { pathTo } from './select';
 import { num, percents, subtraction } from './text';
 import { songFacts, type KnownSong } from './art';
@@ -52,6 +52,10 @@ export interface PanelOptions {
   onRemove?: (id: string) => void;
   /** The 10-second preview (design doc 13). Without it there are no play buttons. Never a listen. */
   preview?: (id: string, signal: AbortSignal) => Promise<PreviewResponse>;
+  /** Called when the preview starts, moves on or stops (null); the play bar shows it. */
+  onPreview?: (now: PreviewNow | null) => void;
+  /** A short message of the preview player (no preview, failed); the play bar shows it too. */
+  onPreviewMessage?: (text: string) => void;
 }
 
 const FORMULA_NAMES: Record<Formula, string> = { new: '새 공식', old: '옛 공식' };
@@ -59,6 +63,12 @@ const OLD_KNOWS_NO_TASTE = '옛 공식은 가입 취향을 몰라요.';
 const MY_TASTE = '가입할 때 고른 취향';
 const HEARTS: Record<Strength, string> = { 1: '♥\ufe0e', 2: '♥\ufe0e♥\ufe0e' };
 const MOVED_UP = '위로 올린 곡';
+/** Why a line rests on the artists (design: Korean non-idol songs). */
+const RELATION_TEXTS: Record<RelationKind, string> = {
+  artist: '같은 가수의 노래라서 이어졌어요.',
+  member: '한쪽 노래에 연주나 노래로 참여한 가수의 노래라서 이어졌어요.',
+  similar: '비슷한 가수의 노래라서 이어졌어요.',
+};
 export const TOOL_LABELS: Record<Tool, (title: string) => string> = {
   up: (title) => `'${title}' 한 칸 위로`,
   down: (title) => `'${title}' 한 칸 아래로`,
@@ -68,7 +78,9 @@ const ICONS: Record<Tool, string> = { up: 'M5 10l4-4 4 4', down: 'M5 8l4 4 4-4',
 
 export function createPanel(options: PanelOptions) {
   const { song } = options;
-  const player = options.preview ? createPreviewPlayer({ fetch: options.preview, title: (id) => song(id).title }) : null;
+  const player = options.preview
+    ? createPreviewPlayer({ fetch: options.preview, title: (id) => song(id).title, onChange: options.onPreview, onMessage: options.onPreviewMessage })
+    : null;
   const label = (id: string) => `${song(id).title} — ${song(id).artist}`;
   /** Name of a starting point: a listened song, or ME for the taste. */
   const nameOf = (id: string) => (id === ME ? MY_TASTE : id === FEEDBACK ? MOVED_UP : song(id).title);
@@ -266,7 +278,10 @@ export function createPanel(options: PanelOptions) {
         reason, '나에게서 뻗은 가장 강한 연결을 1로 본 세기예요.')
       : step('곡 사이 연결', num(link.w, 2), `${song(link.parent).title}에서 이어져요`, scale('0', '1', link.w),
         '가장 강한 연결에서 바로 앞 곡과의 세기예요.',
-        dashed ? '함께 들은 데이터가 없어 곡 정보로만 연결했어요.'
+        dashed
+          ? link.relation
+            ? `${RELATION_TEXTS[link.relation.kind]} 가수 관계 ${num(link.relation.value, 2)}, 곡 정보(태그) 비슷함 ${num(link.tagSim, 2)}`
+            : '함께 들은 데이터가 없어 곡 정보로만 연결했어요.'
           : `함께 들은 정도 ${num(link.coListen, 2)}, 곡 정보(태그) 비슷함 ${num(link.tagSim, 2)}`);
     return [
       h('div', { class: 'why' },
@@ -430,6 +445,8 @@ export function createPanel(options: PanelOptions) {
   return {
     el,
     update,
+    /** The preview player, for the play bar; null without previews. */
+    player,
     /** Marks the list of recommendations as being replaced: songs are being looked for. */
     busy(on: boolean): void {
       setAttrs(listPage, { 'aria-busy': on ? 'true' : null, 'data-busy': on });

@@ -236,3 +236,30 @@ describe('search', () => {
     expect(found.artists[0]!.name).toBe('IU');
   });
 });
+
+describe('search: sign-up artists of several genres', () => {
+  async function world(extra = false) {
+    const t = setup();
+    for (let n = 1; n <= 6; n++) addSong(t.world, n, n, { artistTags: [{ tag: 'k-pop', count: 5 }], listens: 1000 - n * 100 });
+    for (let n = 7; n <= 9; n++) addSong(t.world, n, n, { artistTags: [{ tag: 'rock', count: 5 }], listens: 400 - (n - 6) * 100 });
+    if (extra) addSong(t.world, 10, 10, { artistTags: [{ tag: 'k-pop', count: 5 }, { tag: 'rock', count: 5 }], listens: 50 });
+    const ids = Array.from({ length: extra ? 10 : 9 }, (_, i) => sid(i + 1));
+    await t.clock.until(t.catalog.loadSongs(ids, 'user'));
+    await t.clock.until(t.catalog.loadListens(ids, 'user'));
+    return createSearch(t.catalog);
+  }
+
+  it('artists list for sign-up: the chosen genres take turns, a strength-2 genre twice a round', async () => {
+    const search = await world();
+    const of = (genres: Parameters<typeof search.artists>[0], limit: number) => search.artists(genres, limit).artists.map((a) => a.id);
+    expect(of({ kpop: 2, rock: 1 }, 6)).toEqual([aid(1), aid(2), aid(7), aid(3), aid(4), aid(8)]);
+    expect(of({ kpop: 1, rock: 1 }, 4)).toEqual([aid(1), aid(7), aid(2), aid(8)]);
+  });
+
+  it('an artist of two chosen genres comes first and is taken once', async () => {
+    const search = await world(true);
+    const ids = search.artists({ kpop: 2, rock: 1 }, 6).artists.map((a) => a.id);
+    expect(ids).toEqual([aid(10), aid(1), aid(7), aid(2), aid(3), aid(8)]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});

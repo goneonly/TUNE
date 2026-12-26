@@ -12,7 +12,7 @@ export interface GenreShare { genre: GenreId; share: number }
 
 /** Tag vectors per song map, so that the same pool is vectorised once (the same values as createRecommender's graph). */
 const vectorCache = new WeakMap<ReadonlyMap<string, Song>, Map<string, TagVector>>();
-function vectorsOf(songs: ReadonlyMap<string, Song>): ReadonlyMap<string, TagVector> {
+export function vectorsOf(songs: ReadonlyMap<string, Song>): ReadonlyMap<string, TagVector> {
   let vectors = vectorCache.get(songs);
   if (!vectors) {
     vectors = vectorizeTags([...songs.values()]);

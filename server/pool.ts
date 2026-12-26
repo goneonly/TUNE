@@ -6,10 +6,11 @@ import { GENRES, eraOf } from '../src/core/index.ts';
 import type { PoolRequest, PoolResponse } from '../src/api/types.ts';
 import type { Catalog, SimilarEntry } from './catalog.ts';
 import { coverKnown } from './covers.ts';
-import type { SongRow } from './db.ts';
+import { buildRelations, orderSimilarArtists, parseGenreList, parsePerformers, startGenres, withAlbumTags } from './evidence.ts';
+import type { SongRow, StoredTags } from './db.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 import {
-  BACKGROUND_LISTS, BRIDGE_ARTISTS, BRIDGE_WEIGHT, DECAY, EXPAND, EXPAND_PHASE_MS, EXPAND_SYNC, EXPAND_WEIGHT, HISTORY_IN_POOL, HISTORY_SEEDS,
+  BACKGROUND_LISTS, BRIDGE_ARTISTS, BRIDGE_PERFORMERS, BRIDGE_WEIGHT, DECAY, EXPAND, EXPAND_PHASE_MS, EXPAND_SYNC, EXPAND_WEIGHT, HISTORY_IN_POOL, HISTORY_SEEDS,
   NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE, SEARCH_PHASE_MS, SEEDS_PER_GENRE, SONGS_PER_LIKED_ARTIST, SYNC_LISTS, TTL, UNKNOWN_LISTENS,
 } from './config.ts';
 
@@ -38,6 +39,12 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
   const { db } = catalog;
   let background: AbortController | undefined;
 
+  /** The stored tags of a row, or null. */
+  const tagsOf = (row: SongRow | undefined): StoredTags | null => {
+    if (!row?.tags) return null;
+    try { return JSON.parse(row.tags) as StoredTags; } catch { return null; }
+  };
+
   async function build(request: PoolRequest, deadline: AbortSignal): Promise<PoolResponse> {
     // A new pool replaces whatever the last one had not yet sent to the background queue.
     background?.abort();
@@ -62,6 +69,7 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     });
 
     // ---- Step 1. Starting songs and their shares
+    const excluded = new Set(request.removed ?? []);
     const clean = request.history.filter((id, i, all) => id !== all[i - 1]);
     const influence = new Map<string, number>();
     clean.forEach((id, i) => influence.set(id, (influence.get(id) ?? 0) + (clean.length - i) ** -DECAY));
@@ -171,20 +179,33 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const bridges: Bridge[] = starts.filter(([id]) => lists.get(id)?.length === 0)
       .map(([start, weight]) => ({ start, weight, found: new Set<string>(), sameArtist: new Set<string>() }));
     const filling = bridges.map(async (bridge) => {
-      const artistId = db.songArtists([bridge.start]).get(bridge.start)?.[0]?.id;
+      const credits = db.songArtists([bridge.start]).get(bridge.start) ?? [];
+      const artistId = credits[0]?.id;
       if (!artistId) return;
+      const credited = new Set(credits.map((artist) => artist.id));
+      const startRow = db.getSongs([bridge.start]).get(bridge.start);
       const keep = (songs: string[]) => { for (const id of songs) if (id !== bridge.start) bridge.found.add(id); };
+      // Artists who sang or played on the start (④ recording.rels): their songs are asked for at once, stored ones first.
+      const performers = parsePerformers(startRow?.performers ?? null).filter((id) => !credited.has(id));
+      const performerCounts = db.songCountsOf(performers);
+      const chosenPerformers = [...performers.filter((id) => performerCounts.has(id)), ...performers.filter((id) => !performerCounts.has(id))]
+        .slice(0, BRIDGE_PERFORMERS);
+      const performerWork = Promise.all(chosenPerformers.map(async (id) =>
+        keep(await catalog.topSongs(id, BRIDGE_SONGS_PER_ARTIST, 'user').catch(() => { degraded = true; return [] as string[]; }))));
       const [same, similar] = await Promise.all([
         catalog.topSongs(artistId, BRIDGE_SONGS_OF_SAME_ARTIST, 'user').catch(() => { degraded = true; return [] as string[]; }),
         catalog.similarArtists(artistId, 'user').catch(() => { degraded = true; return [] as string[]; }),
       ]);
       keep(same);
       for (const id of same) if (id !== bridge.start) bridge.sameArtist.add(id);
-      const named = db.getArtists(similar);
-      const real = similar.filter((id) => !isPlaceholderArtist(named.get(id)?.name ?? ''));
-      const counts = db.songCountsOf(real);
-      const ordered = [...real.filter((id) => counts.has(id)), ...real.filter((id) => !counts.has(id))].slice(0, BRIDGE_ARTISTS);
-      await Promise.all(ordered.map(async (id) => keep(await catalog.topSongs(id, BRIDGE_SONGS_PER_ARTIST, 'user').catch(() => { degraded = true; return []; }))));
+      const named = db.getArtists([...similar, artistId]);
+      const real = new Set(similar.filter((id) => !credited.has(id) && !isPlaceholderArtist(named.get(id)?.name ?? '')));
+      const rows = (db.similarArtistRows([artistId]).get(artistId) ?? []).filter((row) => real.has(row.id));
+      const wanted = startGenres(parseGenreList(named.get(artistId)?.genres ?? null), tagsOf(startRow));
+      const counts = db.songCountsOf([...real]);
+      const ordered = orderSimilarArtists(rows, (id) => parseGenreList(named.get(id)?.genres ?? null), wanted, (id) => counts.has(id), BRIDGE_ARTISTS);
+      await Promise.all([performerWork, ...ordered.map(async (id) =>
+        keep(await catalog.topSongs(id, BRIDGE_SONGS_PER_ARTIST, 'user').catch(() => { degraded = true; return []; })))]);
     });
     if (bridges.length > 0 && (await Promise.race([Promise.all(filling).then(() => 'done' as const), phaseHit])) === 'deadline') degraded = true;
 
@@ -197,9 +218,10 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
       // The limit per artist lets only PER_ARTIST - 1 more songs of the start's own artist into the pool, so no more count.
       const effective = found.size - Math.max(0, sameArtist.size - (PER_ARTIST - 1));
       if (effective < BRIDGE_MIN_SONGS || foundAll.size < BRIDGE_ENOUGH_SONGS) {
-        const artistId = db.songArtists([start]).get(start)?.[0]?.id;
-        let genres: string[] = [];
-        try { genres = JSON.parse((artistId ? db.getArtists([artistId]).get(artistId)?.genres : null) ?? '[]') as string[]; } catch { genres = []; }
+        const startArtist = db.songArtists([start]).get(start)?.[0]?.id;
+        const genres: string[] = startGenres(
+          parseGenreList(startArtist ? db.getArtists([startArtist]).get(startArtist)?.genres ?? null : null),
+          tagsOf(db.getSongs([start]).get(start)));
         let taken = 0;
         for (const genre of genres) {
           for (const id of catalog.genreSeeds[genre] ?? []) {
@@ -250,7 +272,8 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
 
     /** A song that may be recommended: known by name, no variant (cover, remix ...) and no [unknown] artist. */
     const recommendable = (row: SongRow | undefined) =>
-      row !== undefined && row.title !== '' && !row.meta_missing && !isVariantSong(row) && !isPlaceholderArtist(mainArtist(row.artist));
+      row !== undefined && row.title !== '' && !row.meta_missing && !isVariantSong(row) && !isPlaceholderArtist(mainArtist(row.artist))
+      && !excluded.has(row.id);
     const neighbours = (() => {
       const ranked = [...rHeard].filter(([id]) => !weights.has(id)).map(([id, value]) => ({ id, value })).sort(byValueThenId);
       const rowsNow = db.getSongs(ranked.map((row) => row.id));
@@ -315,7 +338,8 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     // artist are in the pool whatever they are.
     const fit = (id: string) => {
       const row = rows.get(id);
-      return row !== undefined && row.title !== '' && !row.meta_missing && !isVariantSong(row) && !isPlaceholderArtist(firstArtistName(id));
+      return row !== undefined && row.title !== '' && !row.meta_missing && !isVariantSong(row) && !isPlaceholderArtist(firstArtistName(id))
+        && !excluded.has(id);
     };
     for (const id of heard) put(id, { listened: true, limit: false });
     // The best neighbours of the latest listened songs come before any taste-based song, so that the taste cannot crowd them out.
@@ -343,8 +367,8 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const missingHeard = heard.filter((id) => info.get(id)?.meta_missing === 1).sort();
 
     const tagInput = new Map(finalIds.map((id) => {
-      const stored = JSON.parse(info.get(id)!.tags!) as { recording: { tag: string; count: number; genre_mbid?: string }[]; artist: { tag: string; count: number; genre_mbid?: string }[] };
-      return [id, { tag: stored, artist: { artists: [{ artist_mbid: pooledCredits.get(id)![0]!.id }] } }] as const;
+      const stored = JSON.parse(info.get(id)!.tags!) as StoredTags;
+      return [id, { tag: { recording: withAlbumTags(stored), artist: stored.artist }, artist: { artists: [{ artist_mbid: pooledCredits.get(id)![0]!.id }] } }] as const;
     }));
     const chosenTags = chooseTags(tagInput as never);
 
@@ -363,6 +387,14 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     }
     const edges = [...lines.values()].sort((x, y) => (x.source + x.target < y.source + y.target ? -1 : 1));
     const connected = new Set(edges.flatMap((edge) => [edge.source, edge.target]));
+    // Artist relations for the songs that co-listening says nothing about (design: Korean non-idol songs).
+    const relations = buildRelations({
+      ids: finalIds,
+      credits: pooledCredits,
+      performers: new Map(finalIds.map((id) => [id, parsePerformers(info.get(id)!.performers)])),
+      similar: db.similarArtistRows([...new Set(finalIds.map((id) => pooledCredits.get(id)![0]!.id))]),
+      connected,
+    });
 
     const songs: Song[] = finalIds.map((id) => {
       const row = info.get(id)!;
@@ -386,7 +418,7 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const queue = [...new Set(handOverIds)].filter((id) => !catalog.cachedSimilar(id) || stale.includes(id)).slice(0, BACKGROUND_LISTS);
     for (const id of queue) catalog.similar(id, 'background', handOver.signal).catch(() => {});
 
-    return { songs, edges, listenCounts, missing: missingHeard, pendingArtists, degraded };
+    return { songs, edges, relations, listenCounts, missing: missingHeard, pendingArtists, degraded };
   }
 
   return { build };

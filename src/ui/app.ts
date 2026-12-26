@@ -1,20 +1,24 @@
 /** Holds the state and connects storage, sign-up, calculation, graph, panel and search. The songs come from the server (design doc 7). */
 import { isAbort, toApiError } from '../api/client';
-import type { Api, ApiError, PoolResponse } from '../api/types';
-import { createRecommender, genreShares, hasFeedback, moveSong, removeSong, restoreSong } from '../core/index';
-import { DEFAULT_SETTINGS, ME, NO_FEEDBACK, type Feedback, type Recommender, type Result } from '../core/types';
-import type { KnownSong } from './art';
+import type { Api, ApiError, PoolResponse, SongBrief } from '../api/types';
+import { createRecommender, genreShares, hasFeedback, listenRecap, moveSong, removeSong, restoreSong } from '../core/index';
+import { DEFAULT_SETTINGS, MAX_FEEDBACK, ME, NO_FEEDBACK, type Feedback, type Recommender, type Result, type Song } from '../core/types';
+import { coverSrc, type KnownSong } from './art';
 import { createFinalPick } from './carousel';
 import { createConnectDialog } from './connect';
 import { h, setAttrs } from './dom';
+import { emptied, listensOf, type Link } from './listens';
 import { createLogo } from './logo';
+import { createGroupLegend, createGroupToggle, groupsOfScene, readGroupsOn, writeGroupsOn } from './groups';
 import { createDeleteDialog, createMenu } from './menu';
 import { createPanel, type Formula, type Page } from './panel';
-import { createPlayBar } from './playbar';
+import { createPlayBar, liftAbove, PLAYBAR_TEXTS, type PlayBar } from './playbar';
+import { createRecapView, RECAP_TEXTS } from './recap';
 import { createPlatformDialog, currentPlatform, PLATFORM_MENU_TEXT, platformMessage, showPlatformInMenu } from './platform-menu';
+import type { PreviewNow } from './preview';
 import { reasonText, tasteOf, type Profile } from './profile';
 import { createSearch } from './search';
-import { buildScene } from './select';
+import { buildScene, type Scene } from './select';
 import { createSignup } from './signup';
 import { createStartup } from './startup';
 import { appendListen, erase, LEGACY_KEYS, load, save, STORAGE_KEY, type LoadStatus } from './storage';
@@ -139,8 +143,12 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   const loaded = load(storage);
   let { profile, history, settings, feedback } = loaded;
+  /** The connected platform and its imported listens (docs/impl/D-platform-connect.md); null when not connected. */
+  let link: Link | null = loaded.link ?? null;
+  /** Every listen that counts: the imported ones (oldest first), then the ones pressed here. At most 100. `history` is only the ones pressed here. */
+  const counted = () => listensOf(history, link);
   /** The listens that the shown results are calculated for. A new listen counts only when its pool has come. */
-  let basis = history;
+  let basis = counted();
   let canSave = loaded.status !== 'blocked';
   let compare = false;
   let formula: Formula = 'new';
@@ -148,6 +156,11 @@ export function startApp(root: HTMLElement, api: Api): void {
   let selected: string | null = null;
   let results: { new: Result; old: Result | null } | null = null;
   let degraded = false;
+  /** Songs of the listened ids and of the latest pool, for '리캡' (a new map per pool, so caches keyed by the map stay right). */
+  let heardSongs = new Map<string, Song>();
+  let groupsOn = readGroupsOn(storage);
+  /** The scene the graph was last drawn with, so that the genre areas can be switched without drawing again. */
+  let lastScene: Scene | null = null;
 
   // ---- Page -------------------------------------------------------------
 
@@ -159,6 +172,11 @@ export function startApp(root: HTMLElement, api: Api): void {
   const working = createWorking();
   const startup = createStartup(() => void boot('none', null));
   const legend = createLegend();
+  const groupToggle = createGroupToggle(groupsOn, (on) => {
+    groupsOn = on;
+    writeGroupsOn(storage, on);
+    showGroups();
+  });
 
   const tree = createTree({
     song, onPress, onResize, isNarrow,
@@ -172,6 +190,10 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** '최종 선택': the new formula's recommendations as cards that open on the chosen platform (carousel.ts). */
   const finalPick = createFinalPick({ platform: () => currentPlatform(profile) });
   tree.el.append(finalPick.button);
+  /** The play bar (playbar.ts). Made after the panel, whose preview player it shows; null without previews. */
+  let playBar: PlayBar | null = null;
+  /** The song whose start was last announced, so that the ticks of the same preview are not announced again. */
+  let announcedPreview: string | null = null;
   const panel = createPanel({
     song,
     onSelect(id, from) {
@@ -213,10 +235,15 @@ export function startApp(root: HTMLElement, api: Api): void {
     onRemove: removeRec,
     // The 10-second preview (design doc 13). Pressing play is not a listen: nothing here touches the history.
     preview: api.preview ? (id, signal) => api.preview!(id, signal) : undefined,
+    onPreview: (now) => paintBar(now),
+    onPreviewMessage: (text) => playBar?.message(text),
   });
   const search = createSearch({
     api,
-    noteFor: (id) => (isRecommended(id) ? '추천 중' : id === history.at(-1) ? '방금 들은 곡' : history.includes(id) ? '들음' : ''),
+    noteFor: (id) => {
+      const heard = counted();
+      return isRecommended(id) ? '추천 중' : id === heard.at(-1) ? '방금 들은 곡' : heard.includes(id) ? '들음' : '';
+    },
     onPick(brief) {
       if (!known.has(brief.id)) remember(brief);
       if (isRecommended(brief.id)) {
@@ -229,12 +256,20 @@ export function startApp(root: HTMLElement, api: Api): void {
     { text: '내 취향 보기', onPick: () => { showMe(); bringPanel(); panel.focus(); } },
     { text: '연동하기', onPick: () => connect.open() },
     { text: PLATFORM_MENU_TEXT, onPick: () => platforms.open() },
+    { text: RECAP_TEXTS.menu, onPick: () => recapView.open() },
     { text: '취향 다시 고르기', onPick: retake },
     { text: '기록 지우기', onPick: clearHistory },
     { text: '프로필 삭제', onPick: () => dialog.open(), danger: true },
   ]);
   const dialog = createDeleteDialog(deleteProfile);
-  const connect = createConnectDialog(() => menu.toggle);
+  const connect = createConnectDialog({
+    returnTo: () => menu.toggle,
+    importListens: api.importListens ? (request, signal) => api.importListens!(request, signal) : undefined,
+    link: () => link,
+    onImported: (next, songs) => changeLink(next, songs),
+    onDisconnect: () => changeLink(null),
+  });
+  const recapView = createRecapView({ read: () => listenRecap(counted(), heardSongs), returnTo: () => menu.toggle });
   const platforms = createPlatformDialog({
     current: () => currentPlatform(profile),
     onChoose(id) {
@@ -253,11 +288,15 @@ export function startApp(root: HTMLElement, api: Api): void {
       h('section', { class: 'tree-area', 'aria-label': '추천 그래프' }, tree.el,
         h('div', { class: 'below-tree' },
           h('p', { class: 'rule' }, '회색 노래를 누르면 들은 곡으로 기록하고, 빨간 노래를 누르면 추천된 까닭을 보여줘요.'),
-          legend, tree.controls)),
+          legend, groupToggle, tree.controls)),
       panel.el),
-    dialog.el, connect.el, platforms.el, finalPick.el);
-  /** The play bar at the bottom: a mock for now (backlog: '하단 재생 바 연동'). */
-  app.append(createPlayBar().el);
+    dialog.el, connect.el, platforms.el, recapView.el, finalPick.el);
+  /** The play bar at the bottom shows and controls the 10-second preview (backlog 7). Without previews there is none. */
+  if (panel.player) {
+    playBar = createPlayBar({ onToggle: toggleBar, onPrevious: () => stepPreview(-1), onNext: () => stepPreview(1) });
+    app.append(playBar.el);
+    liftAbove(playBar.el, notices);
+  }
   root.replaceChildren(app, startup.el, notices, live);
 
   // ---- Asking the server for a pool ---------------------------------------
@@ -281,7 +320,8 @@ export function startApp(root: HTMLElement, api: Api): void {
     request = mine;
     const number = ++run;
     try {
-      const pool = await api.pool({ taste: tasteOf(profile!), history: [...history] }, mine.signal);
+      const removed = feedback.removed.slice(-MAX_FEEDBACK);
+      const pool = await api.pool({ taste: tasteOf(profile!), history: counted(), ...(removed.length > 0 ? { removed } : {}) }, mine.signal);
       return number === run ? { kind: 'ok', pool } : { kind: 'stale' };
     } catch (error) {
       return number !== run || isAbort(error) ? { kind: 'stale' } : { kind: 'failed', error: toApiError(error) };
@@ -294,11 +334,12 @@ export function startApp(root: HTMLElement, api: Api): void {
   function install(pool: PoolResponse): boolean {
     let next: Recommender;
     try {
-      next = createRecommender({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts });
+      next = createRecommender({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations });
     } catch {
       return false;
     }
     pool.songs.forEach(remember);
+    heardSongs = new Map([...[...heardSongs].filter(([id]) => counted().includes(id)), ...pool.songs.map((s) => [s.id, s] as const)]);
     recommender = next;
     degraded = pool.degraded;
     return true;
@@ -315,7 +356,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       return;
     }
     startup.hide();
-    basis = history;
+    basis = counted();
     enter(motion, start);
     // Nothing is focused on a reload: a ring and a tooltip nobody asked for would be there at once. Tab reaches the graph.
   }
@@ -339,7 +380,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       showProblem(TEXTS.keptPool, () => void refreshQuietly());
       return;
     }
-    basis = history;
+    basis = counted();
     recalculate();
     render('adjust');
     announce(`추천을 새로 찾았어요. ${summary()}`);
@@ -404,7 +445,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       }
       if (!install(out.pool)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew, start));
       const lost = out.pool.pendingArtists.map((id) => profile?.artistNames[id]).filter((name): name is string => !!name);
-      basis = history;
+      basis = counted();
       closeSignup();
       enter('grow', start);
       if (isNew) tree.focus(true);
@@ -470,15 +511,20 @@ export function startApp(root: HTMLElement, api: Api): void {
     dialog.close();
     connect.close(false);
     platforms.close(false);
+    recapView.close(false);
     finalPick.update([]);
     finalPick.updateTaste([]);
+    panel.player?.stop();
     profile = null;
     history = [];
+    link = null;
     feedback = NO_FEEDBACK;
     basis = [];
     settings = { ...DEFAULT_SETTINGS };
     results = null;
     recommender = null;
+    heardSongs = new Map();
+    lastScene = null;
     degraded = false;
     app.hidden = true;
     openSignup(null);
@@ -535,7 +581,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     const missing = new Set(out.pool.missing);
     const gone = new Set(added.filter((x) => missing.has(x)));
     if (gone.size) takeBack(gone, added.length);
-    basis = history;
+    basis = counted();
     recalculate();
     render('listen');
     announce(`${summary()}`);
@@ -552,14 +598,14 @@ export function startApp(root: HTMLElement, api: Api): void {
     if (!gone.has(id)) {
       // The song is in the pool that is there: calculate with that.
       unconfirmed = added;
-      basis = history;
+      basis = counted();
       recalculate();
       render('listen');
       showProblem(TEXTS.keptPool, () => { void settleListen(id); });
       return;
     }
     takeBack(gone, added.length);
-    basis = history;
+    basis = counted();
     recalculate();
     render('adjust');
     showProblem(error.code === 'no_songs' ? error.message : TEXTS.songFailed(song(id).title), () => listen(id));
@@ -613,9 +659,12 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** Clears the listens and the adjustments of the recommendations together: both are a fresh start. */
   function clearHistory(): void {
     const adjusted = hasFeedback(feedback);
-    if (!history.length && !adjusted) return showNotice('지울 기록이 없어요.', '닫기');
-    const before = { history, feedback };
+    const imported = (link?.listens.length ?? 0) > 0;
+    if (!history.length && !adjusted && !imported) return showNotice('지울 기록이 없어요.', '닫기');
+    const before = { history, feedback, link };
     feedback = NO_FEEDBACK;
+    // The connection stays; only its imported listens go, like the listens pressed here.
+    if (link) link = emptied(link);
     setHistory([]);
     offerUndo(adjusted ? TEXTS.clearedAll : TEXTS.cleared, () => {
       // Songs picked and adjustments made after the reset stay, on top of the restored ones.
@@ -623,6 +672,8 @@ export function startApp(root: HTMLElement, api: Api): void {
         removed: [...before.feedback.removed, ...feedback.removed.filter((id) => !before.feedback.removed.includes(id))],
         moves: [...before.feedback.moves, ...feedback.moves],
       };
+      // The imported listens come back only while the same account is still connected.
+      if (link && before.link && link.platform === before.link.platform && link.user === before.link.user) link = before.link;
       setHistory(history.reduce(appendListen, before.history));
       announce(`기록을 되돌렸어요. ${summary()}`);
     });
@@ -666,10 +717,29 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   function setHistory(next: string[]): void {
     history = next;
-    basis = next;
+    basis = counted();
     unconfirmed = [];
     resetView();
     persist();
+    recalculate();
+    render('adjust');
+    void refreshQuietly();
+  }
+
+  /** After an import or a disconnect: the listens that count changed, so the results and the pool follow. */
+  function changeLink(next: Link | null, songs: SongBrief[] = []): void {
+    for (const brief of songs) if (!known.has(brief.id)) remember(brief);
+    const before = JSON.stringify(counted());
+    link = next;
+    persist();
+    if (!profile || !recommender) return;
+    if (JSON.stringify(counted()) === before) {
+      render(null);
+      return;
+    }
+    unconfirmed = [];
+    basis = counted();
+    resetView();
     recalculate();
     render('adjust');
     void refreshQuietly();
@@ -707,17 +777,27 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** motion null: the graph itself did not change. keepView: stay zoomed in. */
   function render(motion: Motion | null, keepView = false): void {
     if (!profile || !results) return;
-    menu.update(profile.name, history.length);
+    menu.update(profile.name, counted().length);
+    connect.refresh();
     showPlatformInMenu(menu.el, profile.platform);
     panel.update({ page, profile, history: basis, compare, formula, results, selected, settings, degraded });
     tree.select(selected);
     finalPick.update(results.new.recommendations.map((r) => recommender?.songs.get(r.id)).filter((s): s is NonNullable<typeof s> => !!s));
     // '내 음악 취향' below the cards: the same weights as the new formula (core/shares.ts).
     if (recommender) finalPick.updateTaste(genreShares(profile, recommender.songs, basis, settings, results.new.tasteWeight));
+    paintBar(panel.player?.now ?? null);
+    recapView.refresh();
     if (motion === null) return;
     const size = viewport();
     drawnSize = `${size.width}x${size.height}`;
-    tree.update(buildScene(shown()!, basis, size), motion, keepView);
+    lastScene = buildScene(shown()!, basis, size);
+    tree.update(lastScene, motion, keepView);
+    showGroups();
+  }
+
+  /** The genre areas behind the songs of the drawn scene (groups.ts); none when switched off. */
+  function showGroups(): void {
+    tree.setGroups(groupsOn && lastScene && recommender ? groupsOfScene(lastScene, recommender.songs) : []);
   }
 
   function isNarrow(): boolean {
@@ -734,6 +814,55 @@ export function startApp(root: HTMLElement, api: Api): void {
     const { width, height } = viewport();
     if (`${width}x${height}` === drawnSize) return;
     render('none');
+  }
+
+  // ---- The play bar (backlog 7) -------------------------------------------
+
+  /** The new formula's five in the order of the list: ▶ of the empty bar plays the first, the arrows move along them. */
+  function previewOrder(): string[] {
+    return results?.new.recommendations.map((r) => r.id) ?? [];
+  }
+
+  function paintBar(now: PreviewNow | null): void {
+    if (!playBar) return;
+    const order = previewOrder();
+    const at = now ? order.indexOf(now.id) : -1;
+    const known = now ? song(now.id) : null;
+    playBar.update({
+      track: known ? { title: known.title, artist: known.artist, art: known.cover ? coverSrc(known.id, 250) : null } : null,
+      state: now?.state ?? 'empty',
+      seconds: now?.seconds ?? 0,
+      first: order[0] ? song(order[0]).title : null,
+      canPrevious: at > 0,
+      canNext: at >= 0 && at < order.length - 1,
+    });
+    if (!now) announcedPreview = null;
+    else if (now.state === 'playing' && announcedPreview !== now.id && known) {
+      announcedPreview = now.id;
+      announce(PLAYBAR_TEXTS.nowPlaying(known.title, known.artist));
+    }
+  }
+
+  /** ■ while something plays; ▶ on the empty bar plays the first recommendation. */
+  function toggleBar(): void {
+    const player = panel.player;
+    if (!player) return;
+    if (player.now) player.stop();
+    else {
+      const first = previewOrder()[0];
+      if (first) player.toggle(first);
+    }
+  }
+
+  /** The preview of the song before or after the one playing, in the list. */
+  function stepPreview(step: -1 | 1): void {
+    const player = panel.player;
+    const now = player?.now;
+    if (!player || !now) return;
+    const order = previewOrder();
+    const at = order.indexOf(now.id);
+    const to = order[at + step];
+    if (at >= 0 && to) player.toggle(to);
   }
 
   // ---- Messages and saving ----------------------------------------------
@@ -770,7 +899,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function persist(): void {
-    const saved = save(storage, { profile, history, settings, feedback });
+    const saved = save(storage, { profile, history, settings, feedback, link });
     if (!saved && canSave) showBlocked();
     canSave = saved;
   }
@@ -785,9 +914,10 @@ export function startApp(root: HTMLElement, api: Api): void {
       return;
     }
     const isFirst = profile === null;
-    const changed = isFirst || JSON.stringify([tasteOf(profile!), history]) !== JSON.stringify([tasteOf(latest.profile), latest.history]);
+    const changed = isFirst || JSON.stringify([tasteOf(profile!), counted()]) !== JSON.stringify([tasteOf(latest.profile), listensOf(latest.history, latest.link)]);
     ({ profile, history, settings, feedback } = latest);
-    basis = history;
+    link = latest.link ?? null;
+    basis = counted();
     unconfirmed = [];
     if (isFirst) {
       closeSignup();
@@ -831,8 +961,9 @@ function createLegend(): HTMLElement {
       ['key-me', '나. 누르면 내 취향 요약'], ['key-rec', '추천 곡과 순위'], ['key-taste', '가입할 때 고른 취향에 맞는 곡. 다른 표시와 겹치면 빨간 테두리가 둘러져요'],
       ['key-latest', '방금 들은 곡'], ['key-heard', '전에 들은 곡'], ['key-song', '아직 듣지 않은 곡. 취향에 가까운 곡일수록 크고 가까이 있어요'],
       ['key-listen', '나와 들은 곡 사이. 최근에 들을수록 굵어요'], ['key-path', '추천 곡까지 가장 강한 연결'], ['key-line', '그 밖의 연결'],
-      ['key-dashed', '함께 들은 데이터가 없어 곡 정보로만 연결'],
+      ['key-dashed', '함께 들은 데이터가 없어 곡 정보나 가수 관계로 연결'],
     ] as const).map(([key, text]) => h('li', {}, h('i', { class: key }, key === 'key-rec' ? '1' : ''), h('span', {}, text)))),
+    createGroupLegend(),
     h('p', { class: 'note' }, '확대: 휠이나 두 손가락, +와 − 버튼. 확대하면 노래 제목이 나와요.'),
     h('p', { class: 'note' }, '키보드: Tab으로 그래프에 들어가 방향키로 움직이고 Enter로 눌러요.'));
   const el = h('div', { class: 'legend-box' }, toggle, popup);

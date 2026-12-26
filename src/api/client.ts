@@ -1,11 +1,12 @@
 // What the screen uses to talk to the local server (design doc 7.1). Every failure becomes an ApiError or an AbortError;
 // a malformed answer is an error too, never a crash further down.
-import type { CoListen, GenreId, Song, Taste } from '../core/index.ts';
-import { GENRES } from '../core/index.ts';
+import type { CoListen, GenreId, Relation, Song, Taste } from '../core/index.ts';
+import { GENRES, RELATION_KINDS } from '../core/index.ts';
 import type {
   Api, ApiError, ArtistBrief, ArtistsResponse, PoolRequest, PoolResponse, SearchMode, SearchResponse, SongBrief,
 } from './types.ts';
-import type { PreviewResponse } from './types.ts';
+import { ID_PATTERN } from './types.ts';
+import type { ImportedListen, ImportRequest, ImportResponse, PreviewResponse } from './types.ts';
 
 /** The client gives up on a request after this long (the server itself answers a pool within 12 seconds). */
 export const CLIENT_TIMEOUT_MS = 20_000;
@@ -74,6 +75,8 @@ const isSong = (v: unknown): v is Song =>
   && (v.releaseDate === null || isString(v.releaseDate)) && typeof v.tagOnly === 'boolean' && isList(v.tags, isTag)
   && isList(v.artists, isCredit) && v.artists.length > 0;
 const isEdge = (v: unknown): v is CoListen => isObject(v) && isString(v.source) && isString(v.target) && isNumber(v.score);
+const isRelation = (v: unknown): v is Relation => isObject(v) && isString(v.source) && isString(v.target)
+  && (RELATION_KINDS as readonly string[]).includes(v.kind as string) && isNumber(v.strength) && v.strength > 0 && v.strength <= 1;
 
 const bad = () => new ClientError('bad_response', MESSAGES.badResponse);
 
@@ -95,9 +98,12 @@ function songList(value: unknown): SongBrief[] {
 function poolResponse(value: unknown): PoolResponse {
   if (!isObject(value) || !isList(value.songs, isSong) || !isList(value.edges, isEdge) || !isObject(value.listenCounts)
     || !Object.values(value.listenCounts).every(isNumber) || !isList(value.missing, isString)
-    || !isList(value.pendingArtists, isString) || typeof value.degraded !== 'boolean') throw bad();
+    || !isList(value.pendingArtists, isString) || typeof value.degraded !== 'boolean'
+    || (value.relations !== undefined && !isList(value.relations, isRelation))) throw bad();
   return {
-    songs: value.songs, edges: value.edges, listenCounts: value.listenCounts as Record<string, number>,
+    songs: value.songs, edges: value.edges,
+    ...(value.relations !== undefined ? { relations: value.relations as Relation[] } : {}),
+    listenCounts: value.listenCounts as Record<string, number>,
     missing: value.missing, pendingArtists: value.pendingArtists, degraded: value.degraded,
   };
 }
@@ -110,6 +116,15 @@ function previewResponse(value: unknown): PreviewResponse {
   const trackUrl = url(value.trackUrl);
   if (previewUrl === undefined || trackUrl === undefined) throw bad();
   return { previewUrl, trackUrl };
+}
+
+const isListen = (v: unknown): v is ImportedListen => isObject(v) && isString(v.id) && ID_PATTERN.test(v.id) && isNumber(v.at) && v.at > 0;
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+
+function importResponse(value: unknown): ImportResponse {
+  if (!isObject(value) || !isList(value.listens, isListen) || !isList(value.songs, isSongBrief) || !isCount(value.found)
+    || !isCount(value.missed) || !isCount(value.scanned) || typeof value.degraded !== 'boolean') throw bad();
+  return { listens: value.listens, songs: value.songs, found: value.found, missed: value.missed, scanned: value.scanned, degraded: value.degraded };
 }
 
 // ---- The client ---------------------------------------------------------------
@@ -126,7 +141,7 @@ export function createApiClient(
   timeoutMs = CLIENT_TIMEOUT_MS,
 ): Api {
   /** One call. `check` throws when the answer does not have the expected shape. */
-  async function call<T>(path: string, init: { method: 'GET' | 'POST'; body?: unknown; empty?: boolean }, signal: AbortSignal | undefined, check: (body: unknown) => T): Promise<T> {
+  async function call<T>(path: string, init: { method: 'GET' | 'POST'; body?: unknown; empty?: boolean; timeoutMs?: number }, signal: AbortSignal | undefined, check: (body: unknown) => T): Promise<T> {
     if (signal?.aborted) throw abortError();
     const own = new AbortController();
     let timedOut = false;
@@ -135,7 +150,7 @@ export function createApiClient(
     const timer = setTimeout(() => {
       timedOut = true;
       own.abort();
-    }, timeoutMs);
+    }, init.timeoutMs ?? timeoutMs);
     try {
       let response: Response;
       let text: string;
@@ -198,6 +213,11 @@ export function createApiClient(
     },
     preview(id, signal) {
       return call(`/api/preview/${encodeURIComponent(id)}`, { method: 'GET' }, signal, previewResponse);
+    },
+    importListens(request: ImportRequest, signal) {
+      // Reading 300 listens and matching them can take up to 30 seconds on the server.
+      return call(`/api/connect/${encodeURIComponent(request.platform)}/import`,
+        { method: 'POST', body: { user: request.user }, timeoutMs: timeoutMs * 2 }, signal, importResponse);
     },
   };
 }

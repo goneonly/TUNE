@@ -2,9 +2,9 @@ import type { CoListen, Tag } from '../src/core/types';
 
 export interface ApiTag { tag: string; count: number; genre_mbid?: string }
 export interface ApiMetadata {
-  recording: { name: string; first_release_date?: string; length?: number };
+  recording: { name: string; first_release_date?: string; length?: number; rels?: unknown[] };
   artist: { name: string; artists: { artist_mbid: string; name: string; area?: string }[] };
-  tag: { recording?: ApiTag[]; artist?: ApiTag[] };
+  tag: { recording?: ApiTag[]; artist?: ApiTag[]; release_group?: ApiTag[] };
   release?: { name?: string; year?: number; caa_release_mbid?: string; caa_id?: number; release_group_mbid?: string };
 }
 export interface SimilarRow { id: string; score: number }

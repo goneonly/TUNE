@@ -4,6 +4,7 @@ import { ID_PATTERN } from '../src/api/types.ts';
 import {
   LABS, LB, MB, METADATA_BATCH, POPULARITY_BATCH, SIMILAR_ARTISTS_ALGORITHM, SIMILAR_RECORDINGS_ALGORITHM,
 } from './config.ts';
+import { pickPerformers } from './evidence.ts';
 import { UpstreamError } from './upstream.ts';
 import type { Priority, Upstream } from './upstream.ts';
 
@@ -15,7 +16,9 @@ export interface RecordingMetadata {
   /** length: the song's length in milliseconds, when known. */
   recording: { name: string; first_release_date?: string; length?: number };
   artist: { name: string; artists: { artist_mbid: string; name: string; area?: string }[] };
-  tag: { recording: MetaTag[]; artist: MetaTag[] };
+  tag: { recording: MetaTag[]; artist: MetaTag[]; /** The album's (release group's) tags. */ release_group?: MetaTag[] };
+  /** Artists who sang or played on the recording (recording.rels), credited ones left out. */
+  performers?: string[];
   /** The album (release) the song is on, when the answer names one. */
   release?: {
     name?: string; year?: number;
@@ -150,10 +153,13 @@ export function createSources(upstream: Upstream) {
       ...(caaRelease && caaId ? { caa_release_mbid: caaRelease, caa_id: caaId } : {}),
       ...(group ? { release_group_mbid: group } : {}),
     };
+    const albumTags = tags(tag.release_group);
+    const performers = pickPerformers(entry.recording.rels, new Set(artists.map((artist) => artist.artist_mbid)));
     return {
       recording: { name: title, ...(released ? { first_release_date: released } : {}), ...(length ? { length } : {}) },
       artist: { name: credit, artists },
-      tag: { recording: tags(tag.recording), artist: tags(tag.artist) },
+      tag: { recording: tags(tag.recording), artist: tags(tag.artist), ...(albumTags.length > 0 ? { release_group: albumTags } : {}) },
+      ...(performers.length > 0 ? { performers } : {}),
       ...(album || year || caaRelease || group
         ? { release: { ...(album ? { name: album } : {}), ...(year ? { year } : {}), ...pictures } } : {}),
     };

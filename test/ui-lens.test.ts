@@ -263,6 +263,26 @@ describe('the graph with the mouse', () => {
     expect(zoomOf().x).not.toBeCloseTo(held.x, 1);
   });
 
+  it('a mouse that slows down near a song finds the lens still: small corrections hit what is drawn, a flick moves on', async () => {
+    await startSignedUp([], true);
+    mouse('pointermove', 600, 400);
+    await wait(500);
+    const before = { ...zoomOf() };
+    const songs = all('.card').map((c) => c.dataset.key!).filter((id) => id !== ME);
+    const drawn = Object.fromEntries(songs.map((id) => [id, place(id)]));
+    // A slow move of 20 px to an empty spot (not onto a song): before, the lens and the view moved along.
+    const spot = [[620, 400], [600, 420], [580, 400], [600, 380]].find(([x, y]) => songs.every((id) => Math.hypot(drawn[id]![0] - x!, drawn[id]![1] - y!) > 16))!;
+    mouse('pointermove', spot[0]!, spot[1]!);
+    await wait(500);
+    expect(zoomOf()).toMatchObject(before);
+    for (const id of songs) expect(Math.hypot(place(id)[0] - drawn[id]![0], place(id)[1] - drawn[id]![1])).toBeLessThan(0.5);
+    // A quick flick far away: the lens and the view follow again.
+    await wait(10);
+    mouse('pointermove', 200, 150);
+    await wait(500);
+    expect(zoomOf().x).not.toBeCloseTo(before.x, 1);
+  });
+
   it('shows titles of the songs near the mouse, at most 10, and none when the keyboard takes over', async () => {
     await startSignedUp([], true);
     await standStill();

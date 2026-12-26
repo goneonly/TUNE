@@ -16,7 +16,10 @@ export interface NodeBox extends Size { minor?: boolean }
 const MARGIN = 24;
 /** Names keep this distance from the edge of the view, or they look cut off. */
 const LABEL_INSET = 6;
-/** Nodes are wide and flat, so a horizontal distance counts for less than a vertical one. */
+/**
+ * On a view wider than high a horizontal distance counts for less than a vertical one: the look was tuned so, when nodes
+ * were flat cards. Nodes are circles now, and on a narrow view (a phone) every px of width counts in full.
+ */
 const FLAT = 0.72;
 const TICKS = 240;
 
@@ -80,6 +83,12 @@ const STIFF = 2.5;
 /** Up to this many siblings and from this spacing between nodes (px) on, the full contrast in length is shown. */
 const SIBLINGS = 16;
 const ROOMY = 50;
+/**
+ * In a view at least as high as it is wide (a phone), a song with more than SIBLINGS leaves lays them on this many rings,
+ * one after the other around it, each ring RING_STEP times the usual length further out. Otherwise they push each other to the edges.
+ */
+const RINGS = 3;
+const RING_STEP = 0.8;
 
 /**
  * Centre of every node, in pixels inside `view` (0,0 = top left). `root` sits near the middle.
@@ -96,21 +105,24 @@ export function layoutTree(
   const tree = readTree(nodes, root);
   const n = tree.ids.length;
   if (!n) return new Map();
-  const box = { w: Math.max(1, (view.width - 2 * MARGIN) * FLAT), h: Math.max(1, view.height - 2 * MARGIN) };
+  // Every node is a circle now, so on a narrow view a horizontal distance counts in full: there is little width to spare.
+  const portrait = view.height >= view.width;
+  const flat = portrait ? 1 : FLAT;
+  const box = { w: Math.max(1, (view.width - 2 * MARGIN) * flat), h: Math.max(1, view.height - 2 * MARGIN) };
   const sizes = tree.ids.map(sizeOf);
-  const core = Math.max(sizes[0]!.width * FLAT, sizes[0]!.height) / 2;
+  const core = Math.max(sizes[0]!.width * flat, sizes[0]!.height) / 2;
   let best: { x: Float64Array; y: Float64Array; faults: number } | undefined;
   for (let turn = 0; turn < TURNS && !(best && (best.faults < 1 || (turn >= PATIENCE && best.faults > HOPELESS * tree.ids.length))); turn++) {
     const { x, y } = fan(tree, box, turn);
-    relax(tree, x, y, box, core);
-    const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * FLAT), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height));
+    relax(tree, x, y, box, core, portrait);
+    const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * flat), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height));
     const off = Math.max(Math.abs(x[0]! / box.w), Math.abs(y[0]! / box.h));
     const faults = stuck + countCrossings(tree, x, y) + (off > OFF_CENTRE ? 1 + off : 0);
     if (!best || faults < best.faults) best = { x, y, faults };
   }
   const { x, y } = best!;
   return new Map(tree.ids.map((id, i) => [id, {
-    x: view.width / 2 + x[i]! / FLAT,
+    x: view.width / 2 + x[i]! / flat,
     y: view.height / 2 + y[i]!,
   }]));
 }
@@ -208,7 +220,7 @@ function fan({ ids, children, size, parent }: Tree, box: { w: number; h: number 
 }
 
 /** Moves the nodes in place, around 0,0 and inside the box. `core` is the radius of the root: its lines start at its edge. */
-function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number): void {
+function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, rings: boolean): void {
   const n = ids.length;
   /** Distance between neighbours if the nodes were spread evenly. */
   const gap = Math.min(70, Math.sqrt((box.w * box.h) / n));
@@ -220,6 +232,13 @@ function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: F
   // Lines of different lengths need room between them: among many siblings or on a small view the contrast is smaller.
   const stretch = Float64Array.from(full, (f, i) => (i ? 1 + (f - 1) * Math.min(1, SIBLINGS / children[parent[i]!]!.length) * Math.min(1, gap / ROOMY) : 1));
   const length = Float64Array.from(size, (s, i) => gap * stretch[i]! * (SHORT * (1 + GROW * Math.sqrt(s)) + (depth[i] === 1 ? NEAR_ROOT : depth[i] === 2 ? NEAR_ROOT / 2 : 0)) + (depth[i] === 1 ? core : 0));
+  // The fan puts siblings next to each other in this order, so neighbours end up on different rings.
+  if (rings) {
+    for (const own of children) {
+      const leaves = own.filter((c) => !loose[c] && !children[c]!.length);
+      if (leaves.length > SIBLINGS) leaves.forEach((c, k) => { length[c]! *= 1 + RING_STEP * (k % RINGS); });
+    }
+  }
   const fx = new Float64Array(n);
   const fy = new Float64Array(n);
   const guard = new Guard(parent, box);

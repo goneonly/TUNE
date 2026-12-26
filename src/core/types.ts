@@ -67,6 +67,17 @@ export interface Song {
 
 export interface CoListen { source: string; target: string; score: number }
 
+/** Kinds of relation between the artists of two songs (live catalog design, chapter on Korean non-idol songs). */
+export const RELATION_KINDS = ['artist', 'member', 'similar'] as const;
+export type RelationKind = (typeof RELATION_KINDS)[number];
+/** The value of a line from a relation of strength 1, next to tag similarity (0..1). */
+export const RELATION_WEIGHT: Readonly<Record<RelationKind, number>> = { artist: 0.6, member: 0.5, similar: 0.5 };
+/**
+ * A relation between the artists of two songs, made by the server. source < target, 0 < strength <= 1.
+ * It counts only for a pair where at least one of the two songs has no co-listen line.
+ */
+export interface Relation { source: string; target: string; kind: RelationKind; strength: number }
+
 export interface Dataset {
   /** Only the collected sample file has it; a pool from the server does not. */
   meta?: {
@@ -80,6 +91,8 @@ export interface Dataset {
    * instead of the sum of its raw scores; songs without co-listen lines are unaffected.
    */
   listenCounts?: Record<string, number>;
+  /** Artist relations (Relation). Without them the graph is exactly what it was. */
+  relations?: Relation[];
 }
 
 /** An undirected line kept after pruning. */
@@ -92,6 +105,8 @@ export interface Link {
   coListen: number;
   /** Tag cosine similarity, 0..1. */
   tagSim: number;
+  /** The artist relation behind this line, when one counts (value = RELATION_WEIGHT[kind] * strength). */
+  relation?: { kind: RelationKind; value: number };
 }
 
 export interface Settings { alpha: number; d: number; lambda: number }
@@ -129,7 +144,7 @@ export interface Breakdown {
    */
   link:
     | { kind: 'me'; parent: typeof ME; weight: number }
-    | { kind: 'song'; parent: string; w: number; coListen: number; tagSim: number };
+    | { kind: 'song'; parent: string; w: number; coListen: number; tagSim: number; relation?: { kind: RelationKind; value: number } };
   /** (2) 1 + g * cos(profile, tags). The profile holds the sign-up genres and the listened songs. */
   tasteMultiplier: number;
   /** (3) Walk score from the starting point that contributes most: a listened song, or ME for the sign-up taste. */

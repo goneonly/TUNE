@@ -50,6 +50,7 @@ const MAX_STORED_TAGS = 30;
 export function toSongInfo(id: string, meta: RecordingMetadata): SongInfo {
   const best = (list: RawTag[]) => [...list].sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : 1)).slice(0, MAX_STORED_TAGS);
   const artistTags = meta.tag.artist;
+  const albumTags = best(meta.tag.release_group ?? []);
   const owned = artistTags.some((t) => t.artist_mbid !== undefined);
   return {
     id,
@@ -62,7 +63,8 @@ export function toSongInfo(id: string, meta: RecordingMetadata): SongInfo {
     releaseGroup: meta.release?.release_group_mbid ?? null,
     lengthMs: meta.recording.length ?? null,
     region: regionOf(meta as never),
-    tags: { recording: best(meta.tag.recording), artist: best(artistTags) },
+    tags: { recording: best(meta.tag.recording), artist: best(artistTags), ...(albumTags.length > 0 ? { release_group: albumTags } : {}) },
+    performers: meta.performers ?? [],
     artists: meta.artist.artists.map((artist) => {
       const mine = owned ? artistTags.filter((t) => t.artist_mbid === artist.artist_mbid)
         : meta.artist.artists.length === 1 ? artistTags : null;

@@ -8,6 +8,8 @@ import { boxOf, LENS_NAMES, LENS_RADIUS, lensPoint, pickNames, type Box, type Na
 import type { Point, Size } from './layout';
 import { drawnSize, neighbour, outlineOf, pathTo, type Direction, type Role, type Scene, type SceneNode } from './select';
 import { fitName } from './text';
+import type { GenreGroup } from '../core/groups';
+import { createGroupLayer } from './groups';
 
 /** What a song looks like right now. During an animation this can lag behind the calculated result. */
 export type Look = Role;
@@ -90,6 +92,14 @@ const HOME_ZOOM = 1 / HOME_SHARE;
 /** The view reaches the pointer's side within about this long (time constant of the glide, ms). */
 const FOLLOW_TAU_MS = 50;
 const LENS_FADE_MS = 120;
+/**
+ * A mouse that slows down below this speed (px per ms) inside the lens has found its target: the lens and the view stay where
+ * they are, so that the magnified songs stop moving under it. They follow again when it goes further than SETTLE_RADIUS (px)
+ * from there, or faster than FLICK_SPEED.
+ */
+const SETTLE_SPEED = 0.1;
+const SETTLE_RADIUS = 48;
+const FLICK_SPEED = 1;
 /** While the view glides, the names are arranged again this often at most. */
 const REARRANGE_MS = 120;
 const ZOOM_STEP = 1.6;
@@ -110,10 +120,11 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   const labelLayer = svg('g', { 'aria-hidden': 'true' });
   const lensLayer = svg('g', { class: 'lens-names', 'aria-hidden': 'true' });
   const cardLayer = svg('g');
+  const groups = createGroupLayer();
   // Chrome makes an <svg> with focus listeners a Tab stop of its own; only the songs should be one.
   const canvas = svg('svg', { class: 'tree', tabindex: -1 });
-  // Names lie on top: where one has to cover a grey song, the name stays readable and the song pressable.
-  canvas.append(edgeLayer, cardLayer, labelLayer, lensLayer);
+  // Names lie on top: where one has to cover a grey song, the name stays readable and the song pressable. The genre areas lie behind everything.
+  canvas.append(groups.el, edgeLayer, cardLayer, labelLayer, lensLayer);
   const tooltip = h('div', { class: 'tooltip', 'aria-hidden': 'true', hidden: true });
   const frame = h('div', { class: 'tree-frame' }, canvas, tooltip);
 
@@ -144,6 +155,10 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   let shownLens: { x: number; y: number } | null = null;
   /** The mouse came onto a song near the lens: the lens and the view stay put (see the pointermove listener). */
   let held = false;
+  /** The mouse slowed down inside the lens; the lens stays put (see the pointermove listener). */
+  let settled = false;
+  /** The last mouse move, for its speed. */
+  let lastMove: { x: number; y: number; time: number } | null = null;
   let strength = 0;
   /** The keyboard moved the focus: the lens waits until the mouse moves again. */
   let keyboardOff = false;
@@ -274,6 +289,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   }
 
   function place(): void {
+    groups.follow(view);
     project();
     for (const card of cards.values()) {
       const { sx: x, sy: y } = card;
@@ -339,6 +355,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     const unfolds = mode === 'listen' || mode === 'grow';
     const hadFocus = frame.contains(document.activeElement);
     stopClock();
+    if (mode !== 'none') groups.hide();
     setHovered(null);
     grownFrom = grown;
     scene = next;
@@ -476,6 +493,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     markPaths();
     updateTabStop();
     place();
+    groups.show();
     putInReadingOrder();
     // The songs moved, so another one may be under the pointer now.
     if (pointer) setHovered(cardNear(pointer.x, pointer.y));
@@ -798,7 +816,13 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     // and the view does not glide (see `step`): the song stays under the pointer and a press gets it.
     const area = canvas.getBoundingClientRect();
     const at = { x: e.clientX - area.left, y: e.clientY - area.top };
-    if (over && shownLens && strength > 0 && Math.hypot(at.x - shownLens.x, at.y - shownLens.y) < LENS_RADIUS) {
+    const now = performance.now();
+    const speed = lastMove ? Math.hypot(e.clientX - lastMove.x, e.clientY - lastMove.y) / Math.max(1, now - lastMove.time) : Infinity;
+    lastMove = { x: e.clientX, y: e.clientY, time: now };
+    // A quick flick overshoots small songs; once the mouse slows down near the target, the lens stops moving under it.
+    const fromLens = shownLens ? Math.hypot(at.x - shownLens.x, at.y - shownLens.y) : Infinity;
+    settled = shownLens !== null && strength >= 0.99 && fromLens < SETTLE_RADIUS && speed < FLICK_SPEED && (settled || speed < SETTLE_SPEED);
+    if (settled || (over && shownLens && strength > 0 && fromLens < LENS_RADIUS)) {
       lensAt = shownLens;
       held = true;
       return wake();
@@ -809,6 +833,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   });
   canvas.addEventListener('pointerleave', () => {
     pointer = null;
+    settled = false;
+    lastMove = null;
     setHovered(null);
     wake();
   });
@@ -829,8 +855,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     let panned = false;
 
     const wantLens = mouse && pointer !== null && !keyboardOff && !clock && !dragging;
-    // The mouse is on a song: the view does not glide under it (see the pointermove listener).
-    const hold = held && wantLens && hovered !== null;
+    // The mouse is on a song, or slowed down in the lens: the view does not glide under it.
+    const hold = held && wantLens && (hovered !== null || settled);
     const goalStrength = wantLens ? 1 : 0;
     if (strength !== goalStrength) {
       strength = still ? goalStrength : clamp(strength + (goalStrength > strength ? dt : -dt) / LENS_FADE_MS, 0, 1);
@@ -997,6 +1023,11 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       } finally {
         quietFocus = false;
       }
+    },
+    /** The genre areas behind the songs (groups.ts), for the scene that was last given to update. [] removes them. */
+    setGroups(list: readonly GenreGroup[]): void {
+      groups.set(list, scene);
+      groups.follow(view);
     },
     /** Where ME is on the screen. */
     myPlace(): { x: number; y: number; size: number } | null {

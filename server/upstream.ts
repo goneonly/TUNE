@@ -7,6 +7,8 @@ export type UpstreamErrorKind = 'busy' | 'blocked' | 'timeout' | 'network' | 'ba
 
 export class UpstreamError extends Error {
   kind: UpstreamErrorKind;
+  /** The HTTP status of a refused request (bad-response), when there was one. */
+  status?: number;
   constructor(kind: UpstreamErrorKind, message: string) {
     super(message);
     this.name = 'UpstreamError';
@@ -235,7 +237,9 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
         retryAfterMs: retryAfter > 0 ? retryAfter * 1000 : 0, restHost: status === 429,
       };
     }
-    return { kind: 'fail', error: new UpstreamError('bad-response', `bad-response: HTTP ${status}`) };
+    const refused = new UpstreamError('bad-response', `bad-response: HTTP ${status}`);
+    refused.status = status;
+    return { kind: 'fail', error: refused };
   }
 
   function request(url: string, { body, priority, signal }: { body?: unknown; priority: Priority; signal?: AbortSignal }) {

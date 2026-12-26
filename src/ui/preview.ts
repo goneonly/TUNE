@@ -28,14 +28,21 @@ type State = 'idle' | 'loading' | 'playing' | 'none';
 /** What the player needs of an audio element; tests give a fake. */
 export type AudioLike = Pick<HTMLAudioElement, 'play' | 'pause' | 'currentTime' | 'volume' | 'src' | 'preload' | 'addEventListener' | 'removeEventListener' | 'removeAttribute' | 'load'>;
 
+/** What plays right now, for the play bar: the song, whether it is still loading, and how far it is (seconds). */
+export interface PreviewNow { id: string; state: 'loading' | 'playing'; seconds: number }
+
 export interface PreviewOptions {
   fetch: (id: string, signal: AbortSignal) => Promise<PreviewResponse>;
   title: (id: string) => string;
   createAudio?: () => AudioLike;
   doc?: Document;
+  /** Called when the preview starts, moves on (every tick) or stops (null). Same values are not repeated. */
+  onChange?: (now: PreviewNow | null) => void;
+  /** The short message of the status line (no preview, failed), for the play bar. */
+  onMessage?: (text: string) => void;
 }
 
-export function createPreviewPlayer({ fetch, title, createAudio = () => new Audio(), doc = document }: PreviewOptions) {
+export function createPreviewPlayer({ fetch, title, createAudio = () => new Audio(), doc = document, onChange, onMessage }: PreviewOptions) {
   /** Answers of the server, so that a second press does not ask again. */
   const answers = new Map<string, PreviewResponse>();
   const buttons = new Set<HTMLButtonElement>();
@@ -46,6 +53,7 @@ export function createPreviewPlayer({ fetch, title, createAudio = () => new Audi
   const status = h('p', { class: 'preview-status', role: 'status', 'aria-live': 'polite' });
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
   function notice(text: string) {
+    onMessage?.(text);
     status.textContent = text;
     clearTimeout(statusTimer);
     statusTimer = setTimeout(() => { status.textContent = ''; }, NOTICE_MS);
@@ -70,6 +78,17 @@ export function createPreviewPlayer({ fetch, title, createAudio = () => new Audi
     const ring = button.querySelector<SVGCircleElement>('.preview-ring-fill');
     if (ring) ring.style.strokeDashoffset = String(100 - (state === 'playing' ? (current?.progress ?? 0) * 100 : 0));
   }
+  const nowOf = (): PreviewNow | null =>
+    current ? { id: current.id, state: current.state, seconds: current.progress * PREVIEW_SECONDS } : null;
+  let reported = '';
+  /** Tells `onChange` what plays, when that changed. */
+  function report() {
+    const now = nowOf();
+    const key = now ? `${now.id}|${now.state}|${now.seconds.toFixed(2)}` : '';
+    if (key === reported) return;
+    reported = key;
+    onChange?.(now);
+  }
   function paintAll() {
     for (const button of [...buttons]) {
       if (!button.isConnected) { buttons.delete(button); continue; }
@@ -81,6 +100,7 @@ export function createPreviewPlayer({ fetch, title, createAudio = () => new Audi
       link.hidden = !url;
       if (url) link.href = url;
     }
+    report();
   }
 
   function stop() {
@@ -200,6 +220,13 @@ export function createPreviewPlayer({ fetch, title, createAudio = () => new Audi
       if (current && !ids.has(current.id)) stop();
     },
     stop,
+    /** Plays the preview of `id`, or stops it when it is the one playing: the same as pressing its ▶. */
+    toggle(id: string): void {
+      if (stateOf(id) === 'none') { notice(PREVIEW_TEXTS.none); return; }
+      void press(id);
+    },
+    /** What plays right now; null when nothing does. */
+    get now(): PreviewNow | null { return nowOf(); },
     /** The song being loaded or played, for tests. */
     get playing(): string | null { return current?.id ?? null; },
   };

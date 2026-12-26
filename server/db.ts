@@ -9,7 +9,7 @@ import type { GenreId } from '../src/core/index.ts';
 import { SCHEMA_VERSION, TTL } from './config.ts';
 
 export interface RawTag { tag: string; count: number; genre_mbid?: string; artist_mbid?: string }
-export interface StoredTags { recording: RawTag[]; artist: RawTag[] }
+export interface StoredTags { recording: RawTag[]; artist: RawTag[]; /** The album's (release group's) tags, when ④ gave any. */ release_group?: RawTag[] }
 
 export interface SongRow {
   id: string; title: string; artist: string; search: string;
@@ -20,6 +20,8 @@ export interface SongRow {
   meta_at: number | null; meta_missing: number; listens: number | null; listens_at: number | null;
   /** When the song was last read (design doc 4.3); NULL until then. The least recently used songs are removed first. */
   used_at: number | null;
+  /** JSON string[]: artists who sang or played on the song (④ recording.rels). NULL: not known. */
+  performers: string | null;
 }
 export interface ArtistRow {
   id: string; name: string; search: string; genres: string | null; top_at: number | null; similar_at: number | null;
@@ -37,6 +39,8 @@ export interface SongInfo {
   tags: StoredTags;
   /** In credit order. genres: the artist's genres when known, null when this answer does not say. */
   artists: { id: string; name: string; genres: GenreId[] | null }[];
+  /** Artists who sang or played on the song, not credited ones; at most MAX_PERFORMERS. */
+  performers?: string[] | null;
 }
 
 export interface NamedSong { id: string; title: string; artist: string; artists?: { id: string; name: string }[] }
@@ -45,6 +49,7 @@ export interface BootstrapSong {
   id: string; title: string; artist: string; artists: { id: string; name: string }[];
   region: 'KR' | 'OTHER'; releaseDate: string | null; album?: string | null; tags: StoredTags;
   coverRelease?: string; coverId?: number; releaseGroup?: string; lengthMs?: number;
+  performers?: string[];
 }
 export interface Bootstrap {
   version: 1;
@@ -88,6 +93,7 @@ CREATE TABLE songs (
   cover_missing_at INTEGER,
   region TEXT,
   tags TEXT,
+  performers TEXT,
   meta_at INTEGER,
   meta_missing INTEGER NOT NULL DEFAULT 0,
   listens INTEGER, listens_at INTEGER,
@@ -233,15 +239,17 @@ export function openDb(path = ':memory:') {
       transaction(() => {
         run(
           `INSERT INTO songs (id, title, artist, search, release_date, album, cover_release, cover_id, release_group, length_ms,
-             region, tags, meta_at, meta_missing)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+             region, tags, performers, meta_at, meta_missing)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
            ON CONFLICT(id) DO UPDATE SET title = excluded.title, artist = excluded.artist, search = excluded.search,
              release_date = excluded.release_date, album = excluded.album, cover_release = excluded.cover_release,
              cover_id = excluded.cover_id, release_group = excluded.release_group, length_ms = excluded.length_ms,
-             region = excluded.region, tags = excluded.tags, meta_at = excluded.meta_at, meta_missing = 0`,
+             region = excluded.region, tags = excluded.tags, performers = excluded.performers, meta_at = excluded.meta_at,
+             meta_missing = 0`,
           info.id, info.title, info.artist, songSearchText(info.title, info.artist),
           info.releaseDate, info.album ?? null, info.coverRelease ?? null, info.coverId ?? null, info.releaseGroup ?? null,
-          info.lengthMs ?? null, info.region, JSON.stringify(info.tags), at);
+          info.lengthMs ?? null, info.region, JSON.stringify(info.tags),
+          info.performers == null ? null : JSON.stringify(info.performers), at);
         run('DELETE FROM song_artists WHERE song_id = ?', info.id);
         info.artists.forEach((artist, position) => {
           run('INSERT OR REPLACE INTO song_artists (song_id, artist_id, position) VALUES (?, ?, ?)', info.id, artist.id, position);
@@ -342,6 +350,21 @@ export function openDb(path = ':memory:') {
       const rows = all<{ other_id: string; score: number }>(
         'SELECT other_id, score FROM similar_artists WHERE artist_id = ? ORDER BY score DESC, other_id', artistId);
       return { at, ids: rows.map((row) => row.other_id) };
+    },
+    /** The stored similar artists (③) of these artists, with their scores, best first. Artists without a list are left out. */
+    similarArtistRows(artistIds: readonly string[]) {
+      const found = new Map<string, ListRow[]>();
+      for (const part of chunks([...new Set(artistIds)])) {
+        const rows = all<{ artist_id: string; other_id: string; score: number }>(
+          `SELECT artist_id, other_id, score FROM similar_artists WHERE artist_id IN (${marks(part.length)}) ORDER BY artist_id, score DESC, other_id`,
+          ...part);
+        for (const row of rows) {
+          const list = found.get(row.artist_id) ?? [];
+          list.push({ id: row.other_id, score: row.score });
+          found.set(row.artist_id, list);
+        }
+      }
+      return found;
     },
     saveSimilarArtists(artistId: string, rows: readonly { id: string; score: number }[], at: number) {
       transaction(() => {
@@ -481,7 +504,7 @@ export function importBootstrap(db: Db, data: Bootstrap): boolean {
         id: song.id, title: song.title, artist: song.artist, releaseDate: song.releaseDate, album: song.album ?? null,
         coverRelease: song.coverRelease ?? null, coverId: song.coverId ?? null, releaseGroup: song.releaseGroup ?? null,
         lengthMs: song.lengthMs ?? null,
-        region: song.region, tags: song.tags,
+        region: song.region, tags: song.tags, performers: song.performers ?? null,
         artists: song.artists.map((artist) => ({
           ...artist, genres: genresFromTags(song.tags.artist.filter((t) => t.artist_mbid === undefined || t.artist_mbid === artist.id)),
         })),
