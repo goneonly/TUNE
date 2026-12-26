@@ -1,0 +1,39 @@
+/* 10-second previews (src/ui/preview.ts). Two classes win over `.recs button` of style.css. */
+.recs li.has-preview { display: flex; align-items: center; gap: 4px; }
+.recs li.has-preview > button:first-child { flex: 1; min-width: 0; }
+.recs li.has-preview + li.has-preview { border-top: 1px solid var(--hair); }
+.recs li.has-preview + li.has-preview > button { border-top: 0; }
+
+.recs .preview-play, .preview-play {
+  position: relative; display: inline-grid; flex: none; place-items: center;
+  width: 36px; height: 36px; min-height: 36px; margin: 0; padding: 0;
+  color: var(--accent-strong); background: var(--fill); border: 0; border-radius: 50%; cursor: pointer;
+}
+.preview-play:hover { background: var(--fill-hover); }
+.preview-play:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.preview-play[aria-disabled="true"] { color: var(--muted); background: transparent; cursor: default; opacity: .55; }
+
+.preview-ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+.preview-ring circle { fill: none; stroke-width: 2; }
+.preview-ring-track { stroke: transparent; }
+.preview-ring-fill { stroke: var(--accent); stroke-dasharray: 100; stroke-dashoffset: 100; stroke-linecap: round; transition: stroke-dashoffset 50ms linear; }
+.preview-play:not([data-state="playing"]) .preview-ring-fill { opacity: 0; }
+
+/* ▶ and ■ drawn with CSS, so they look the same on every system font. */
+.preview-icon { display: block; width: 0; height: 0; margin-left: 3px; border-style: solid; border-width: 6px 0 6px 10px; border-color: transparent transparent transparent currentColor; }
+.preview-play[data-state="playing"] .preview-icon { width: 10px; height: 10px; margin: 0; background: currentColor; border: 0; border-radius: 1px; }
+.preview-play[data-state="loading"] .preview-icon {
+  width: 16px; height: 16px; margin: 0; border: 2px solid var(--hair); border-top-color: var(--accent-strong); border-radius: 50%;
+  animation: preview-spin .8s linear infinite;
+}
+@keyframes preview-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .preview-play[data-state="loading"] .preview-icon { animation-duration: 2.4s; }
+  .preview-ring-fill { transition: none; }
+}
+
+.song-actions { display: flex; gap: 12px; align-items: center; margin: 16px 0 0; }
+.song-actions .preview-full { color: var(--accent-strong); font-size: 13px; font-weight: 600; }
+.song-actions + .listen { margin-top: 12px; }
+.preview-status { min-height: 0; margin: 0 24px; color: var(--muted); font-size: 12px; }
+.preview-status:empty { display: none; }

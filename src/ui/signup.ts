@@ -1,0 +1,476 @@
+/** Sign-up and choosing the taste again: four questions, one screen each (onboarding docs chapter 3). */
+import { isAbort } from '../api/client';
+import type { Api, ArtistBrief } from '../api/types';
+import { ERAS, GENRES, MAX_ARTISTS, erasForBirthYear, type ArtistId, type GenreId, type Strength, type Taste } from '../core/types';
+import { h, setAttrs, svg, syncRows } from './dom';
+import { layoutTree } from './layout';
+import { DEFAULT_PLATFORM } from './platform';
+import {
+  choose, cleanName, eraLabel, FIRST_BIRTH_YEAR, nameProblem, nextStrength, readBirthYear, type Profile,
+} from './profile';
+import { asksServices, LOCAL_DELAY_MS, REMOTE_DELAY_MS } from './search';
+import { asObject, fitName } from './text';
+
+export interface SignupOptions {
+  /** Answers to start from when the taste is chosen again; null for a new profile. */
+  profile: Profile | null;
+  /** Something the user should know first, such as listens that were kept. */
+  note?: string;
+  api: Pick<Api, 'artists' | 'search' | 'warm'>;
+  onDone: (profile: Profile) => void;
+  onCancel: () => void;
+  /** After a failure while the graph was being made, the user went back to change the answers. */
+  onEdit: () => void;
+}
+
+/** Artists shown at first, and added by every press of 더 보기. */
+const PAGE = 24;
+const MARKS: Record<Strength, string> = { 1: '♥\ufe0e 좋아요', 2: '♥\ufe0e♥\ufe0e 정말 좋아요' };
+const TITLES = ['내 음악 그래프 만들기', '어떤 장르를 좋아하세요?', '좋아하는 가수가 있나요?', '어느 시대 노래가 좋으세요?'];
+const LEVELS = '한 번 누르면 좋아요, 두 번이면 정말 좋아요, 세 번이면 해제돼요.';
+const SKELETONS = 12;
+export const PRIVACY = '이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 가수와 들은 노래, 검색어는 노래를 찾기 위해 ListenBrainz와 MusicBrainz에 전달돼요.';
+export const WAITING_TITLE = '나만의 그래프를 만들고 있어요';
+export const ARTISTS_FAILED = '가수를 불러오지 못했어요';
+/** While the graph is made (up to 20 seconds) a short sentence changes every few seconds, and stays on the last one. */
+export const WAITING_HINTS = ['고른 가수의 노래를 찾고 있어요', '비슷한 노래를 모으고 있어요', '곧 그래프가 나와요', '조금 더 걸리고 있어요'];
+export const HINT_MS = 4000;
+/** What a screen reader hears, once, instead of every change. */
+export const WAITING_SPOKEN = '몇 초 걸릴 수 있어요. 잠시만 기다려 주세요.';
+
+export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: SignupOptions) {
+  const isNew = profile === null;
+  let step = isNew ? 0 : 1;
+  let { genres, artists: liked, eras }: Taste = profile ?? { genres: {}, artists: {}, eras: [] };
+  /** Names of every artist seen or chosen, by id. */
+  const names = new Map<ArtistId, string>(Object.entries(profile?.artistNames ?? {}));
+  /** 'ask': the questions. 'wait': the graph is being made. 'fail': it could not be made. */
+  let mode: 'ask' | 'wait' | 'fail' = 'ask';
+  /** Until the user changes an era, the eras follow the year of birth. */
+  let erasChosen = !isNew;
+  let limit = PAGE;
+
+  // ---- Step 1: name and year of birth -------------------------------------
+
+  const nameInput = h('input', {
+    type: 'text', id: 'signup-name', autocomplete: 'nickname', spellcheck: 'false', enterkeyhint: 'next', required: true, 'aria-describedby': 'signup-name-problem',
+  });
+  const nameError = h('p', { id: 'signup-name-problem', class: 'field-error', role: 'alert' });
+  const birthInput = h('input', {
+    type: 'text', id: 'signup-birth', inputmode: 'numeric', autocomplete: 'bday-year', maxlength: 4, placeholder: '예: 1998', enterkeyhint: 'next',
+    'aria-describedby': 'signup-birth-why signup-birth-problem',
+  });
+  const birthError = h('p', { id: 'signup-birth-problem', class: 'field-error', role: 'alert' });
+  nameInput.value = profile?.name ?? '';
+  birthInput.value = profile?.birthYear?.toString() ?? '';
+  const about = h('div', { class: 'fields' },
+    h('div', { class: 'field' }, h('label', { for: 'signup-name' }, '이름'), nameInput, nameError),
+    h('div', { class: 'field' },
+      h('label', { for: 'signup-birth' }, '태어난 해 ', h('span', { class: 'optional' }, '선택')), birthInput, birthError,
+      h('p', { id: 'signup-birth-why', class: 'field-note' }, '마지막 질문에서 10대 때의 시대를 미리 골라 두는 데만 써요.')),
+    h('p', { class: 'privacy' }, PRIVACY));
+
+  const showProblems = (all: boolean): boolean => {
+    const problem = nameProblem(nameInput.value);
+    const year = readBirthYear(birthInput.value);
+    if (all || !problem || cleanName(nameInput.value)) nameError.textContent = problem ?? '';
+    // A year that is still being typed is not wrong yet.
+    if (all || year !== undefined) {
+      birthError.textContent = year === undefined ? `${FIRST_BIRTH_YEAR}부터 ${new Date().getFullYear()} 사이의 네 자리 숫자로 적거나 비워 두세요.` : '';
+    }
+    setAttrs(nameInput, { 'aria-invalid': nameError.textContent ? 'true' : null });
+    setAttrs(birthInput, { 'aria-invalid': birthError.textContent ? 'true' : null });
+    return !problem && year !== undefined;
+  };
+  nameInput.addEventListener('input', () => { drawMe(); showProblems(false); });
+  birthInput.addEventListener('input', () => showProblems(false));
+
+  // ---- Bubbles ------------------------------------------------------------
+
+  /** A round button. The level shows in size, fill and words, not in colour alone. */
+  function fillBubble(button: HTMLElement, key: string, name: string, level: Strength | 0, mark: string): void {
+    button.dataset.key = key;
+    setAttrs(button, { 'data-level': level, 'aria-pressed': String(level > 0), 'aria-label': level && mark ? `${name}, ${mark.replace(/[^가-힣 ]/g, '').trim()}` : name, title: name });
+    button.replaceChildren(h('span', { class: 'bubble' },
+      h('span', { class: 'bubble-name' }, ...name.split(/(?<=·)/).flatMap((part, i) => (i ? [h('wbr'), part] : [part]))),
+      level ? h('span', { class: 'bubble-mark' }, mark) : null));
+  }
+  const bubbles = (label: string, onPress: (key: string) => void) => {
+    const el = h('div', { class: 'bubbles', role: 'group', 'aria-label': label });
+    el.addEventListener('click', (e) => {
+      const button = (e.target as Element).closest('button');
+      if (button) onPress(button.dataset.key!);
+    });
+    return el;
+  };
+  const newBubble = () => h('button', { type: 'button', class: 'slot' });
+
+  // ---- Step 2: genres -----------------------------------------------------
+
+  const genreBubbles = bubbles('장르', (key) => {
+    const id = key as keyof typeof genres;
+    genres = choose(genres, id, nextStrength(genres[id]));
+    say('');
+    drawGenres();
+  });
+  function drawGenres(): void {
+    syncRows(genreBubbles, GENRES, newBubble, (el, { id, label }) => fillBubble(el, id, label, genres[id] ?? 0, genres[id] ? MARKS[genres[id]] : ''));
+  }
+
+  // ---- Step 3: artists ----------------------------------------------------
+
+  const artistSearch = h('input', {
+    type: 'search', class: 'signup-search', placeholder: '가수 이름 검색', 'aria-label': '가수 이름 검색', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search',
+  });
+  const artistCount = h('p', { class: 'artist-count', role: 'status' });
+  const artistBubbles = bubbles('가수', (id) => {
+    const next = nextStrength(liked[id]);
+    if (next === 1 && Object.keys(liked).length >= MAX_ARTISTS) return say(`가수는 ${MAX_ARTISTS}팀까지 고를 수 있어요. 다른 가수를 먼저 해제해 주세요.`);
+    liked = choose(liked, id, next) as Taste['artists'];
+    // The songs of a chosen artist are looked for while the other questions are answered.
+    if (next !== undefined) api.warm([id]);
+    say('');
+    drawArtists();
+  });
+  const noArtist = h('p', { class: 'nothing' });
+  const failed = h('div', { class: 'artists-failed', role: 'alert' }, h('p', {}, ARTISTS_FAILED));
+  const retryArtists = h('button', { type: 'button', class: 'secondary' }, '다시 시도');
+  failed.append(retryArtists);
+  const more = h('button', { type: 'button', class: 'quiet' }, '더 보기');
+  more.addEventListener('click', () => {
+    const first = artistBubbles.children.length;
+    limit += PAGE;
+    drawArtists();
+    (artistBubbles.children[first] as HTMLElement | undefined)?.focus();
+  });
+  retryArtists.addEventListener('click', () => {
+    loadedFor = null;
+    loadArtists();
+    drawArtists();
+  });
+
+  /** The artists for the chosen genres, as the server orders them; null while they are being fetched or when that failed. */
+  let list: ArtistBrief[] | null = null;
+  let listState: 'loading' | 'failed' | 'done' = 'loading';
+  let loadedFor: string | null = null;
+  let listRequest: AbortController | null = null;
+  /** What the search box found: null before the first answer of the current text. */
+  let found: { local: ArtistBrief[] | null; remote: ArtistBrief[] | null } = { local: null, remote: null };
+  let searchRequest: AbortController | null = null;
+  let searchTimers: ReturnType<typeof setTimeout>[] = [];
+  let searchWaiting = false;
+
+  const remember = (items: readonly ArtistBrief[]) => items.forEach(({ id, name }) => names.set(id, name));
+
+  function loadArtists(): void {
+    const key = JSON.stringify(genres);
+    if (loadedFor === key && listState !== 'failed') return;
+    loadedFor = key;
+    listRequest?.abort();
+    const mine = (listRequest = new AbortController());
+    list = null;
+    listState = 'loading';
+    api.artists(genres, mine.signal).then(({ artists }) => {
+      if (mine !== listRequest) return;
+      remember(artists);
+      list = artists;
+      listState = 'done';
+      if (step === 2) drawArtists();
+    }, (error: unknown) => {
+      if (mine !== listRequest || isAbort(error)) return;
+      loadedFor = null;
+      listState = 'failed';
+      if (step === 2) drawArtists();
+    });
+  }
+
+  function startSearch(): void {
+    searchRequest?.abort();
+    searchTimers.forEach(clearTimeout);
+    searchTimers = [];
+    limit = PAGE;
+    const query = artistSearch.value.trim();
+    found = { local: null, remote: null };
+    if (!query) {
+      searchWaiting = false;
+      return drawArtists();
+    }
+    searchWaiting = true;
+    const mine = (searchRequest = new AbortController());
+    const ask = (mode: 'local' | 'artists', delay: number) => searchTimers.push(setTimeout(() => {
+      api.search(query, mode, mine.signal).then(({ artists }) => {
+        if (mine !== searchRequest) return;
+        remember(artists);
+        found[mode === 'local' ? 'local' : 'remote'] = artists;
+        if (mode === 'artists' || !asksServices(query)) searchWaiting = false;
+        drawArtists();
+      }, (error: unknown) => {
+        if (mine !== searchRequest || isAbort(error)) return;
+        // What the server could not tell, the text field cannot either: the other answer, or nothing, stands.
+        if (mode === 'artists' || !asksServices(query)) searchWaiting = false;
+        found[mode === 'local' ? 'local' : 'remote'] ??= [];
+        drawArtists();
+      });
+    }, delay));
+    ask('local', LOCAL_DELAY_MS);
+    if (asksServices(query)) ask('artists', REMOTE_DELAY_MS);
+    drawArtists();
+  }
+  artistSearch.addEventListener('input', startSearch);
+  artistSearch.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      // Otherwise the same key press would also choose the artist that gets the focus.
+      e.preventDefault();
+      (artistBubbles.firstElementChild as HTMLElement | null)?.focus();
+    }
+    if (e.key === 'Escape' && artistSearch.value) {
+      e.stopPropagation();
+      e.preventDefault();
+      artistSearch.value = '';
+      startSearch();
+    }
+  });
+
+  function skeletons(): HTMLElement[] {
+    return Array.from({ length: SKELETONS }, () => h('span', { class: 'slot skeleton', 'aria-hidden': 'true' }, h('span', { class: 'bubble' })));
+  }
+
+  function drawArtists(): void {
+    const searching = artistSearch.value.trim() !== '';
+    const count = Object.keys(liked).length;
+    artistCount.textContent = count ? `${count}팀 골랐어요 (최대 ${MAX_ARTISTS}팀)` : `최대 ${MAX_ARTISTS}팀`;
+    // Searching shows what the search found, the chosen artists still on top of nothing; otherwise the list for the genres.
+    const results = searching ? (found.remote ?? found.local) : list;
+    const waiting = searching ? results === null : listState === 'loading';
+    const broken = !searching && listState === 'failed';
+    failed.hidden = !broken;
+    noArtist.hidden = true;
+    more.hidden = true;
+    if (waiting || broken || !results) {
+      artistBubbles.setAttribute('aria-busy', String(waiting));
+      artistBubbles.replaceChildren(...(waiting ? skeletons() : []));
+      if (waiting) artistCount.textContent = '가수를 불러오고 있어요';
+      return;
+    }
+    artistBubbles.removeAttribute('aria-busy');
+    // The grey circles are not buttons: syncRows must not reuse them.
+    if (artistBubbles.querySelector('.skeleton')) artistBubbles.replaceChildren();
+    // At first only artists of the chosen genres; the others come with 더 보기.
+    const fits = (own: readonly GenreId[]) => own.some((id) => genres[id]);
+    const showAll = searching || limit > PAGE || !results.some((a) => fits(a.genres));
+    // Chosen artists stay in sight, wherever they are in the order, also when the list does not have them.
+    const chosen = searching ? [] : Object.keys(liked).filter((id) => !results.some((a) => a.id === id)).map((id): ArtistBrief => ({ id, name: names.get(id) ?? id, genres: [] }));
+    const shown = [...chosen, ...results.filter((a, i) => (i < limit && (showAll || fits(a.genres))) || (!searching && liked[a.id]))];
+    syncRows(artistBubbles, shown, newBubble, (el, { id, name }) => fillBubble(el, id, name, liked[id] ?? 0, liked[id] ? MARKS[liked[id]] : ''));
+    noArtist.textContent = searching && searchWaiting ? '찾고 있어요' : '찾는 가수가 없어요. 고르지 않고 넘어가도 돼요.';
+    noArtist.hidden = shown.length > 0;
+    more.hidden = shown.length >= results.length + chosen.length;
+  }
+
+  // ---- Step 4: eras -------------------------------------------------------
+
+  const eraBubbles = bubbles('시대', (key) => {
+    erasChosen = true;
+    eras = ERAS.map((era) => era.id).filter((id) => (id === key) !== eras.includes(id));
+    drawEras();
+  });
+  function drawEras(): void {
+    syncRows(eraBubbles, ERAS, newBubble, (el, { id, label }) => fillBubble(el, id, label, eras.includes(id) ? 1 : 0, eras.includes(id) ? '✓\ufe0e 골랐어요' : ''));
+  }
+
+  // ---- Frame --------------------------------------------------------------
+
+  const me = svg('svg', { class: 'signup-me', 'aria-hidden': 'true' });
+  const title = h('h1', { tabindex: -1 });
+  const lead = h('p', { class: 'lead' });
+  const content = h('div', { class: 'signup-content' });
+  const body = h('div', { class: 'signup-body' }, h('div', { class: 'signup-column' }, me, title, lead, content));
+  const back = h('button', { type: 'button', class: 'quiet' }, '뒤로');
+  const cancel = h('button', { type: 'button', class: 'quiet', hidden: isNew }, '취소');
+  const progress = h('div', { class: 'progress', role: 'progressbar', 'aria-label': '진행', 'aria-valuemin': 1, 'aria-valuemax': TITLES.length }, ...TITLES.map(() => h('i')));
+  const message = h('p', { class: 'signup-message', role: 'alert' });
+  const next = h('button', { type: 'button', class: 'primary' });
+  const el = h('section', { class: 'signup', role: 'dialog', 'aria-label': isNew ? '가입' : '취향 다시 고르기' },
+    h('div', { class: 'signup-top' }, back, progress, cancel), body, h('div', { class: 'signup-bottom' }, message, next));
+
+  /** The circle that will stand in the middle of the graph, on the first screen with some branches to show what is coming. */
+  function drawMe(): void {
+    const shown = cleanName(nameInput.value) || '나';
+    const width = step ? 56 : 420;
+    const height = step ? 56 : 190;
+    const radius = step ? 28 : 36;
+    setAttrs(me, { viewBox: `0 0 ${width} ${height}`, width, height, 'data-large': step === 0 });
+    const { size, lines } = fitName(shown, radius * 1.6, [0.5, 0.44, 0.38, 0.34].map((share) => Math.round(share * radius)));
+    const top = height / 2 + size * 0.36 - ((lines.length - 1) * size * 1.15) / 2;
+    me.replaceChildren(
+      ...(step ? [] : exampleBranches(width, height)),
+      svg('circle', { class: 'signup-circle', cx: width / 2, cy: height / 2, r: radius }),
+      ...lines.map((line, i) => {
+        const text = svg('text', { x: width / 2, y: (top + i * size * 1.15).toFixed(1), 'font-size': size });
+        text.textContent = line;
+        return text;
+      }));
+  }
+
+  function say(text: string): void {
+    message.textContent = text;
+  }
+
+  function show(focus: boolean): void {
+    stopHints();
+    mode = 'ask';
+    next.hidden = false;
+    cancel.hidden = isNew;
+    title.textContent = TITLES[step]!;
+    if (step === 3 && !erasChosen) eras = erasForBirthYear(readBirthYear(birthInput.value) ?? null);
+    lead.replaceChildren(...[
+      ['TUNE에 오신 걸 환영해요.', '이름과 취향을 알려 주면 나를 가운데에 둔 그래프로 추천 노래와 그 까닭을 보여줘요.'],
+      ['하나 이상 골라 주세요.', LEVELS],
+      ['고르지 않아도 돼요.', LEVELS],
+      eraLead(),
+    ][step]!.map((line) => h('span', {}, line)));
+    drawMe();
+    if (step === 1) drawGenres();
+    if (step === 2) {
+      loadArtists();
+      drawArtists();
+    }
+    if (step === 3) drawEras();
+    content.replaceChildren(...[
+      [...(note ? [h('p', { class: 'signup-note' }, note)] : []), about],
+      [genreBubbles],
+      [h('div', { class: 'artist-tools' }, artistSearch, artistCount), artistBubbles, failed, noArtist, more],
+      [eraBubbles],
+    ][step]!);
+    say('');
+    setAttrs(back, { 'data-gone': step === 0 });
+    back.disabled = step === 0;
+    next.textContent = step < 3 ? '계속' : isNew ? '가입하고 그래프 보기' : '취향 저장';
+    [...progress.children].forEach((part, i) => setAttrs(part, { 'data-done': i <= step }));
+    setAttrs(progress, { 'aria-valuenow': step + 1, 'aria-valuetext': `${TITLES.length}단계 중 ${step + 1}단계` });
+    body.scrollTop = 0;
+    if (focus) (step === 0 ? nameInput : title).focus({ preventScroll: true });
+  }
+
+  function eraLead(): string[] {
+    const effect = '고른 장르 안에서 그 시대 노래를 앞에 둬요.';
+    if (erasChosen || !eras.length) return ['고르지 않아도 돼요.', effect];
+    return [`${birthInput.value.trim()}년생이라 10대 때인 ${asObject(eras.map(eraLabel).join(', '))} 미리 골라 뒀어요.`, `바꿔도 돼요. ${effect}`];
+  }
+
+  let hintTimer: ReturnType<typeof setInterval> | null = null;
+  function stopHints(): void {
+    if (hintTimer !== null) clearInterval(hintTimer);
+    hintTimer = null;
+  }
+  /** The sentences are for the eyes (aria-hidden); the one calm sentence for the ears is a separate, still text. */
+  function hints(): HTMLElement[] {
+    let at = 0;
+    const text = h('p', { class: 'waiting-hint', 'aria-hidden': 'true' }, WAITING_HINTS[0]!);
+    hintTimer = setInterval(() => {
+      if (at >= WAITING_HINTS.length - 1) return stopHints();
+      text.textContent = WAITING_HINTS[++at]!;
+    }, HINT_MS);
+    return [text, h('p', { class: 'sr-only', role: 'status' }, WAITING_SPOKEN)];
+  }
+
+  /** The graph is being made (or could not be made): the questions step aside. */
+  function showWaiting(lead_: string, retry: (() => void) | null): void {
+    stopHints();
+    mode = retry ? 'fail' : 'wait';
+    title.textContent = WAITING_TITLE;
+    lead.replaceChildren(h('span', {}, lead_));
+    drawMe();
+    const again = h('button', { type: 'button', class: 'secondary' }, '다시 시도');
+    if (retry) again.addEventListener('click', retry);
+    content.replaceChildren(retry
+      ? h('div', { class: 'waiting-fail', role: 'alert' }, again, h('p', { class: 'note' }, '뒤로를 누르면 답을 고칠 수 있어요.'))
+      : h('div', { class: 'waiting' }, h('div', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), ...hints()));
+    say('');
+    next.hidden = true;
+    cancel.hidden = isNew || !retry;
+    setAttrs(back, { 'data-gone': !retry });
+    back.disabled = !retry;
+    body.scrollTop = 0;
+    if (retry) again.focus({ preventScroll: true });
+    else title.focus({ preventScroll: true });
+  }
+
+  function goOn(): void {
+    if (mode !== 'ask') return;
+    if (step === 0 && !showProblems(true)) return (nameProblem(nameInput.value) ? nameInput : birthInput).focus();
+    if (step === 1 && !Object.keys(genres).length) return say('장르를 하나 이상 골라 주세요.');
+    if (step < 3) {
+      step++;
+      return show(true);
+    }
+    onDone({
+      name: cleanName(nameInput.value), birthYear: readBirthYear(birthInput.value) ?? null, genres, artists: liked,
+      artistNames: Object.fromEntries(Object.keys(liked).map((id) => [id, names.get(id) ?? id])), eras,
+      // Choosing the taste again keeps the music platform.
+      platform: profile?.platform ?? DEFAULT_PLATFORM,
+    });
+  }
+
+  // The next screen has its button in the same place, so the second half of a double click must not count for it.
+  next.addEventListener('click', (e) => { if (e.detail <= 1) goOn(); });
+  next.addEventListener('keydown', (e) => { if (e.repeat) e.preventDefault(); });
+  back.addEventListener('click', (e) => {
+    if (e.detail > 1) return;
+    if (mode === 'fail') {
+      // Back to the last question; what the server was asked for is forgotten.
+      onEdit();
+      return show(true);
+    }
+    if (mode !== 'ask' || step === 0) return;
+    step--;
+    show(true);
+  });
+  cancel.addEventListener('click', onCancel);
+  for (const input of [nameInput, birthInput]) {
+    input.addEventListener('keydown', (e) => {
+      // While Hangul is being composed, Enter belongs to the input method (Safari reports it only as key code 229).
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat) return;
+      e.preventDefault();
+      goOn();
+    });
+  }
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !isNew && mode !== 'wait' && !e.isComposing && e.keyCode !== 229) onCancel();
+  });
+
+  show(false);
+  return {
+    el,
+    focus: () => (step === 0 ? nameInput : title).focus({ preventScroll: true }),
+    circle: () => me.querySelector('circle')!,
+    /** The screen goes away: nothing may go on running. */
+    stop: stopHints,
+    /** Shows that the graph is being made. */
+    wait: () => showWaiting('고른 취향 주변의 노래를 찾고 있어요.', null),
+    /** Shows why it could not be made, with a way to try again. */
+    fail: (message: string, retry: () => void) => showWaiting(message, retry),
+  };
+}
+
+/** A small tree in the style of the real one. It shows no songs, so it is only decoration. */
+function exampleBranches(width: number, height: number): SVGElement[] {
+  const nodes: { id: string; parent: string | null }[] = [{ id: 'me', parent: null }];
+  [5, 3, 6, 2, 5, 4, 3].forEach((count, i) => {
+    nodes.push({ id: `${i}`, parent: 'me' });
+    for (let j = 0; j < count; j++) nodes.push({ id: `${i}.${j}`, parent: j < 3 ? `${i}` : `${i}.${j - 3}` });
+  });
+  const red = new Set(['0.3', '2.4', '4.1']);
+  const size = (id: string) => (id === 'me' ? { width: 72, height: 72 } : red.has(id) ? { width: 18, height: 11 } : { width: 10, height: 4 });
+  const at = layoutTree(nodes, 'me', { width, height }, size);
+  const lines = nodes.slice(1).map(({ id, parent }) => {
+    const [a, b] = [at.get(parent!)!, at.get(id)!];
+    return svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+  });
+  const boxes = nodes.slice(1).map(({ id }) => {
+    const [{ x, y }, box] = [at.get(id)!, size(id)];
+    return svg('rect', { x: x - box.width / 2, y: y - box.height / 2, ...box, rx: 2, 'data-red': red.has(id) });
+  });
+  return [...lines, ...boxes];
+}

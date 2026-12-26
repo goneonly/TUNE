@@ -1,0 +1,36 @@
+/* '내 음악 취향' under the cards of '최종 선택' (taste-rank.ts). */
+
+/* The view scrolls when the screen is too short for the cards and the ranking. */
+.final-pick .fp-body { overflow-y: auto; justify-content: safe center; overscroll-behavior: contain; }
+.final-pick .fp-body > * { flex: none; }
+
+.taste-rank {
+  width: min(440px, 100% - 48px);
+  margin: 0 auto;
+  padding-top: 18px;
+  border-top: 1px solid var(--hair);
+}
+.taste-rank[hidden] { display: none; }
+.tr-title { margin: 0 0 10px; color: var(--ink); font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+.tr-list { margin: 0; padding: 0; list-style: none; }
+.tr-row { display: flex; flex-direction: column; gap: 6px; padding: 9px 0; border-bottom: 1px solid var(--hair); }
+.tr-row:last-child { border-bottom: 0; }
+.tr-line { display: flex; gap: 10px; align-items: baseline; font-size: 14px; }
+.tr-rank { flex: none; width: 2.6em; color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tr-name { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+.tr-pct { flex: none; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.tr-bar { display: block; height: 3px; overflow: hidden; background: var(--fill); border-radius: 2px; }
+.tr-fill { display: block; height: 100%; background: #b8b8bf; border-radius: inherit; transition: width .3s ease; }
+.tr-first .tr-rank, .tr-first .tr-pct { color: var(--accent-strong); }
+.tr-first .tr-name { font-weight: 600; }
+.tr-first .tr-fill { background: var(--accent); }
+.tr-rest .tr-name { color: var(--muted); }
+.tr-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 599px) {
+  .taste-rank { width: calc(100% - 32px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tr-fill { transition: none; }
+}

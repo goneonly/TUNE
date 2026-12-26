@@ -1,0 +1,29 @@
+/* '음악 플랫폼 선택' (platform-menu.ts). The tiles take their look from connect.css; here only what a choice adds. */
+.dialog.platform-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
+/* Two classes: style.css loads after this file and sets .dialog-buttons to two columns. */
+.platform-dialog .platform-buttons { grid-template-columns: auto; justify-content: end; }
+.menu .menu-sub { color: var(--muted); font-size: 12px; }
+
+.platform-choice .platform-option {
+  padding: 12px 4px 10px;
+  border: 2px solid transparent;
+  border-radius: 14px;
+}
+/* An available platform is shown in full, not grey. */
+.platform-choice .platform-option:not([aria-disabled="true"]) { opacity: 1; filter: none; cursor: pointer; }
+.platform-choice .platform-option:not([aria-disabled="true"]):hover { background: var(--fill); }
+.platform-choice .platform-option[aria-checked="true"] { background: var(--accent-pale); border-color: var(--accent-strong); }
+.platform-choice .platform-option[aria-checked="true"] .platform-mark { color: #fff; background: var(--accent-strong); }
+.platform-choice .platform-option[aria-checked="true"] .platform-name { font-weight: 600; }
+/* A check mark that does not depend on colour alone. */
+.platform-choice .platform-option[aria-checked="true"] .platform-name::after { content: " ✓"; color: var(--accent-strong); }
+.platform-choice .platform-option[aria-disabled="true"] { color: inherit; }
+.platform-choice { grid-template-columns: repeat(4, 1fr); }
+
+@media (max-width: 560px) {
+  /* Four columns keep the eight tiles in two even rows. */
+  .platform-choice { grid-template-columns: repeat(4, 1fr); gap: 12px 4px; }
+  .platform-choice .platform-option { padding: 8px 2px; }
+  .platform-choice .platform-name { font-size: 12px; }
+  .platform-dialog .platform-buttons { grid-template-columns: 1fr; justify-content: stretch; }
+}

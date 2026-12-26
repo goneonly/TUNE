@@ -1,0 +1,25 @@
+/* Adjusting the recommendations: 위로, 아래로, 빼기 (src/ui/panel.ts, live catalog docs 14). Two classes win over `.recs button`. */
+.recs li.has-tools { display: flex; align-items: center; gap: 4px; }
+.recs li.has-tools > .rec-row { flex: 1; min-width: 0; }
+.recs li.has-tools + li.has-tools { border-top: 1px solid var(--hair); }
+.recs li.has-tools + li.has-tools > button { border-top: 0; }
+
+.recs .rec-tools { display: flex; flex: none; align-items: center; gap: 2px; }
+.recs .rec-steps { display: flex; flex-direction: column; }
+.recs .rec-tool {
+  display: grid; place-items: center; width: 28px; min-height: 0; height: 28px; margin: 0; padding: 0;
+  color: var(--muted); background: transparent; border: 0; border-radius: 8px; cursor: pointer;
+}
+.recs .rec-steps .rec-tool { height: 26px; }
+.recs .rec-tool:hover { color: var(--ink); background: var(--fill); }
+.recs .rec-remove:hover { color: var(--accent-strong); }
+.recs .rec-tool:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.recs .rec-tool[aria-disabled="true"] { color: var(--hair); background: transparent; cursor: default; }
+/* The score has the least room to give: the title keeps it. */
+.recs li.has-tools .score { display: none; }
+
+@media (max-width: 899px) {
+  /* Fingers need bigger targets than a mouse. */
+  .recs .rec-tool { width: 36px; height: 36px; }
+  .recs .rec-steps .rec-tool { height: 30px; }
+}

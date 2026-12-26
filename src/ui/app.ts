@@ -1,0 +1,853 @@
+/** Holds the state and connects storage, sign-up, calculation, graph, panel and search. The songs come from the server (design doc 7). */
+import { isAbort, toApiError } from '../api/client';
+import type { Api, ApiError, PoolResponse } from '../api/types';
+import { createRecommender, genreShares, hasFeedback, moveSong, removeSong, restoreSong } from '../core/index';
+import { DEFAULT_SETTINGS, ME, NO_FEEDBACK, type Feedback, type Recommender, type Result } from '../core/types';
+import type { KnownSong } from './art';
+import { createFinalPick } from './carousel';
+import { createConnectDialog } from './connect';
+import { h, setAttrs } from './dom';
+import { createLogo } from './logo';
+import { createDeleteDialog, createMenu } from './menu';
+import { createPanel, type Formula, type Page } from './panel';
+import { createPlayBar } from './playbar';
+import { createPlatformDialog, currentPlatform, PLATFORM_MENU_TEXT, platformMessage, showPlatformInMenu } from './platform-menu';
+import { reasonText, tasteOf, type Profile } from './profile';
+import { createSearch } from './search';
+import { buildScene } from './select';
+import { createSignup } from './signup';
+import { createStartup } from './startup';
+import { appendListen, erase, LEGACY_KEYS, load, save, STORAGE_KEY, type LoadStatus } from './storage';
+import { artistLabel, UNKNOWN_ARTIST } from './text';
+import { createTree, type Look, type Motion } from './tree';
+
+const UNDO_MS = 5000;
+/** In narrow windows the page scrolls, so the graph cannot take its height from the window. */
+const STACKED_HEIGHT = 620;
+/** On a very narrow phone it gets higher, so that all songs still have room. In square pixels. */
+const STACKED_AREA = 240_000;
+const NARROW = '(max-width: 899px)';
+/** How long my circle takes from the sign-up screen into the middle of the graph. */
+const FLIGHT_MS = 450;
+/** The notice that songs are being looked for appears only when it takes longer than this, and says so when it takes much longer. */
+export const WORKING_DELAY_MS = 300;
+export const WORKING_LONG_MS = 8000;
+/** After signing up the chosen artists get this long to be found; the server is asked again this often. */
+export const ARTISTS_WAIT_MS = 20_000;
+export const ARTISTS_POLL_MS = 3000;
+
+export const TEXTS = {
+  working: (title: string) => `'${title}' 주변의 노래를 찾고 있어요`,
+  workingAgain: '주변의 노래를 다시 찾고 있어요',
+  workingLong: '조금 더 걸리고 있어요',
+  keptPool: '새 노래를 불러오지 못해 지금 있는 노래로 추천했어요.',
+  /** No particle after the title: it may be Latin, and the verb ending does not depend on the last sound. */
+  songFailed: (title: string) => `'${title}' 노래를 불러오지 못해서 기록하지 않았어요.`,
+  noInfo: '이 노래는 정보가 없어 추천에 쓸 수 없어요.',
+  noLinks: '이 노래는 아직 이어지는 데이터가 없어요. 다른 노래를 더 들으면 추천에 반영돼요.',
+  retry: '다시 시도',
+  close: '닫기',
+  artistsNotFound: (names: string[]) => `${names.map((name) => `'${name}'`).join(', ')}의 노래를 찾지 못했어요.`,
+  badAnswer: '서버의 답을 이해하지 못했어요. 화면을 새로고침해 보세요.',
+  removed: (title: string) => `'${title}' 추천에서 뺐어요.`,
+  undo: '되돌리기',
+  restored: (title: string) => `'${title}' 다시 추천에 넣었어요.`,
+  moved: (title: string, rank: number) => `'${title}' 지금 ${rank}위예요.`,
+  movedOut: (title: string) => `'${title}' 추천 5곡에서 밀려났어요.`,
+  cleared: '기록을 지웠어요.',
+  clearedAll: '기록과 추천 조정을 지웠어요.',
+};
+
+/** A message at the bottom with one button. */
+function createNotice(className: string, hide: () => void) {
+  const text = h('span');
+  const button = h('button', { type: 'button' });
+  const el = h('div', { class: className, hidden: true }, text, button);
+  let action: (() => void) | null = null;
+  button.addEventListener('click', () => {
+    const run = action;
+    hide();
+    run?.();
+  });
+  return {
+    el, button,
+    show(message: string, label: string, onAction: (() => void) | null = null): void {
+      text.textContent = message;
+      button.textContent = label;
+      action = onAction;
+      el.hidden = false;
+    },
+    close(): boolean {
+      const had = el.contains(document.activeElement);
+      el.hidden = true;
+      action = null;
+      return had;
+    },
+    get text(): string {
+      return text.textContent ?? '';
+    },
+  };
+}
+
+/** The small message above the graph while songs are looked for. It stays away when the answer is quick. */
+function createWorking() {
+  const text = h('span');
+  const el = h('div', { class: 'working', role: 'status', hidden: true }, h('i', { 'aria-hidden': 'true' }), text);
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  let message = '';
+  let long = false;
+  let running = false;
+  const write = () => { text.textContent = long ? TEXTS.workingLong : message; };
+  return {
+    el,
+    begin(next: string): void {
+      message = next;
+      if (running) {
+        write();
+        return;
+      }
+      running = true;
+      long = false;
+      timers = [
+        setTimeout(() => { write(); el.hidden = false; }, WORKING_DELAY_MS),
+        setTimeout(() => { long = true; write(); }, WORKING_LONG_MS),
+      ];
+    },
+    end(): void {
+      timers.forEach(clearTimeout);
+      timers = [];
+      running = false;
+      el.hidden = true;
+    },
+  };
+}
+
+type Outcome = { kind: 'ok'; pool: PoolResponse } | { kind: 'failed'; error: ApiError } | { kind: 'stale' };
+
+export function startApp(root: HTMLElement, api: Api): void {
+  /** The calculation over the latest pool; null until the first one has come. */
+  let recommender: Recommender | null = null;
+  /** Every song seen so far, never forgotten: the names of songs that are fading out come from here. */
+  const known = new Map<string, KnownSong>();
+  const song = (id: string): KnownSong => known.get(id) ?? { id, title: '알 수 없는 노래', artist: UNKNOWN_ARTIST };
+  /** Songs are kept with the artist as it is shown. */
+  // The cover, the album and the length come along when the screen knows them (art.ts); a pool's song has them all.
+  const remember = ({ id, title, artist, cover, album, releaseDate, lengthMs }: KnownSong) =>
+    known.set(id, { id, title, artist: artistLabel(artist), ...(cover ? { cover } : {}), album, releaseDate, lengthMs });
+  const songName = (id: string) => `${song(id).title}, ${song(id).artist}`;
+  const storage = () => window.localStorage;
+
+  const loaded = load(storage);
+  let { profile, history, settings, feedback } = loaded;
+  /** The listens that the shown results are calculated for. A new listen counts only when its pool has come. */
+  let basis = history;
+  let canSave = loaded.status !== 'blocked';
+  let compare = false;
+  let formula: Formula = 'new';
+  let page: Page = 'list';
+  let selected: string | null = null;
+  let results: { new: Result; old: Result | null } | null = null;
+  let degraded = false;
+
+  // ---- Page -------------------------------------------------------------
+
+  const notice = createNotice('notice', hideNotice);
+  /** Failures of the server (design doc 7.3). Apart from the other notice, so that the undo of the history stays reachable. */
+  const problem = createNotice('notice problem', hideProblem);
+  const notices = h('div', { class: 'notices' }, notice.el, problem.el);
+  const live = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
+  const working = createWorking();
+  const startup = createStartup(() => void boot('none', null));
+  const legend = createLegend();
+
+  const tree = createTree({
+    song, onPress, onResize, isNarrow,
+    name: () => profile?.name ?? '',
+    reason: (id) => {
+      const mine = shown()?.tasteSongs.find((s) => s.id === id);
+      return mine ? reasonText(mine) : null;
+    },
+  });
+  tree.el.append(working.el);
+  /** '최종 선택': the new formula's recommendations as cards that open on the chosen platform (carousel.ts). */
+  const finalPick = createFinalPick({ platform: () => currentPlatform(profile) });
+  tree.el.append(finalPick.button);
+  const panel = createPanel({
+    song,
+    onSelect(id, from) {
+      if (from !== formula) showFormula(from, id);
+      else showDetails(id);
+      tree.reveal(id);
+      panel.focus();
+    },
+    onBack() {
+      const last = page === 'song' ? selected : null;
+      showList();
+      panel.focus(last ?? undefined);
+    },
+    onMe: () => { showMe(); panel.focus(); },
+    onRetake: retake,
+    onFormula: (next) => showFormula(next),
+    onCompare(on) {
+      compare = on;
+      if (!on) formula = 'new';
+      page = 'list';
+      selected = null;
+      recalculate();
+      render(on ? null : 'adjust');
+      panel.focus();
+      announce(on ? '두 공식의 추천을 나란히 보여줘요.' : '비교를 닫았어요.');
+    },
+    onListen(id) {
+      listen(id);
+      panel.focus();
+    },
+    onSetting(key, value) {
+      settings = { ...settings, [key]: value };
+      persist();
+      recalculate();
+      render('adjust', true);
+    },
+    onSettingDone: () => announce(summary()),
+    onMove: moveRec,
+    onRemove: removeRec,
+    // The 10-second preview (design doc 13). Pressing play is not a listen: nothing here touches the history.
+    preview: api.preview ? (id, signal) => api.preview!(id, signal) : undefined,
+  });
+  const search = createSearch({
+    api,
+    noteFor: (id) => (isRecommended(id) ? '추천 중' : id === history.at(-1) ? '방금 들은 곡' : history.includes(id) ? '들음' : ''),
+    onPick(brief) {
+      if (!known.has(brief.id)) remember(brief);
+      if (isRecommended(brief.id)) {
+        showDetails(brief.id);
+        tree.reveal(brief.id);
+      } else listen(brief.id);
+    },
+  });
+  const menu = createMenu([
+    { text: '내 취향 보기', onPick: () => { showMe(); bringPanel(); panel.focus(); } },
+    { text: '연동하기', onPick: () => connect.open() },
+    { text: PLATFORM_MENU_TEXT, onPick: () => platforms.open() },
+    { text: '취향 다시 고르기', onPick: retake },
+    { text: '기록 지우기', onPick: clearHistory },
+    { text: '프로필 삭제', onPick: () => dialog.open(), danger: true },
+  ]);
+  const dialog = createDeleteDialog(deleteProfile);
+  const connect = createConnectDialog(() => menu.toggle);
+  const platforms = createPlatformDialog({
+    current: () => currentPlatform(profile),
+    onChoose(id) {
+      if (!profile) return;
+      profile = { ...profile, platform: id };
+      persist();
+      showPlatformInMenu(menu.el, id);
+      announce(platformMessage(id));
+    },
+    returnTo: () => menu.toggle,
+  });
+
+  const app = h('div', { class: 'app', hidden: true },
+    h('header', {}, h('div', { class: 'brand' }, createLogo(), h('h1', { title: 'Taste Understanding through Neural Engineering' }, 'TUNE')), search, menu.el),
+    h('main', {},
+      h('section', { class: 'tree-area', 'aria-label': '추천 그래프' }, tree.el,
+        h('div', { class: 'below-tree' },
+          h('p', { class: 'rule' }, '회색 노래를 누르면 들은 곡으로 기록하고, 빨간 노래를 누르면 추천된 까닭을 보여줘요.'),
+          legend, tree.controls)),
+      panel.el),
+    dialog.el, connect.el, platforms.el, finalPick.el);
+  /** The play bar at the bottom: a mock for now (backlog: '하단 재생 바 연동'). */
+  app.append(createPlayBar().el);
+  root.replaceChildren(app, startup.el, notices, live);
+
+  // ---- Asking the server for a pool ---------------------------------------
+
+  /** Number of the latest request; the answer of any other is ignored. */
+  let run = 0;
+  let request: AbortController | null = null;
+  /** Listens that were recorded but are not yet confirmed by a pool. */
+  let unconfirmed: string[] = [];
+
+  function cancelPool(): void {
+    run++;
+    request?.abort();
+    request = null;
+  }
+
+  /** Asks for a pool for the profile and the history as they are now. An earlier request is cancelled. */
+  async function requestPool(): Promise<Outcome> {
+    request?.abort();
+    const mine = new AbortController();
+    request = mine;
+    const number = ++run;
+    try {
+      const pool = await api.pool({ taste: tasteOf(profile!), history: [...history] }, mine.signal);
+      return number === run ? { kind: 'ok', pool } : { kind: 'stale' };
+    } catch (error) {
+      return number !== run || isAbort(error) ? { kind: 'stale' } : { kind: 'failed', error: toApiError(error) };
+    } finally {
+      if (request === mine) request = null;
+    }
+  }
+
+  /** Makes the pool the one that everything is calculated from. False when it cannot be used. */
+  function install(pool: PoolResponse): boolean {
+    let next: Recommender;
+    try {
+      next = createRecommender({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts });
+    } catch {
+      return false;
+    }
+    pool.songs.forEach(remember);
+    recommender = next;
+    degraded = pool.degraded;
+    return true;
+  }
+
+  /** The first pool, at the start and after another tab signed up. */
+  async function boot(motion: Motion, start: DOMRect | null): Promise<void> {
+    app.hidden = true;
+    startup.loading();
+    const out = await requestPool();
+    if (out.kind === 'stale') return;
+    if (out.kind === 'failed' || !install(out.pool)) {
+      startup.failed(out.kind === 'failed' ? out.error : { code: 'bad_response', message: TEXTS.badAnswer });
+      return;
+    }
+    startup.hide();
+    basis = history;
+    enter(motion, start);
+    // Nothing is focused on a reload: a ring and a tooltip nobody asked for would be there at once. Tab reaches the graph.
+  }
+
+  /** Shows or hides what tells that songs are being looked for. */
+  function busy(on: boolean, text = '', pressed: string | null = null): void {
+    if (on) working.begin(text);
+    else working.end();
+    tree.pending(on ? pressed : null);
+    panel.busy(on);
+  }
+
+  /** After a change that needs no waiting (clearing, another tab): a new pool follows in the background. */
+  async function refreshQuietly(): Promise<void> {
+    problem.close();
+    busy(true, TEXTS.workingAgain);
+    const out = await requestPool();
+    if (out.kind === 'stale') return;
+    busy(false);
+    if (out.kind === 'failed' || !install(out.pool)) {
+      showProblem(TEXTS.keptPool, () => void refreshQuietly());
+      return;
+    }
+    basis = history;
+    recalculate();
+    render('adjust');
+    announce(`추천을 새로 찾았어요. ${summary()}`);
+  }
+
+  // ---- Sign-up ----------------------------------------------------------
+
+  let signup: { view: ReturnType<typeof createSignup>; isNew: boolean } | null = null;
+  /** Counts the sign-ups, so that waiting for the artists of one that was left stops. */
+  let signupRun = 0;
+
+  function openSignup(from: Profile | null, note?: string): void {
+    signup?.view.stop();
+    signup?.view.el.remove();
+    let committed = false;
+    const view = createSignup({
+      api, profile: from, note,
+      onDone(next) {
+        committed = true;
+        profile = next;
+        persist();
+        const start = from === null ? view.circle().getBoundingClientRect() : null;
+        void finishSignup(view, from === null, start);
+      },
+      onEdit() {
+        signupRun++;
+        cancelPool();
+      },
+      onCancel() {
+        // A taste that was chosen again but did not arrive is not kept.
+        if (committed) {
+          profile = from;
+          persist();
+        }
+        cancelPool();
+        closeSignup();
+        menu.toggle.focus();
+      },
+    });
+    signup = { view, isNew: from === null };
+    // Nothing behind the questions can be reached meanwhile.
+    app.inert = true;
+    root.append(view.el);
+    // The notices stand in the page, below the top bar: in the corner they would cover its text.
+    view.el.children[0]!.after(notices);
+    view.focus();
+  }
+
+  /** After the last question: waits for the first pool (and for the songs of the chosen artists), then shows the graph. */
+  async function finishSignup(view: ReturnType<typeof createSignup>, isNew: boolean, start: DOMRect | null): Promise<void> {
+    const number = ++signupRun;
+    const began = Date.now();
+    view.wait();
+    for (;;) {
+      const out = await requestPool();
+      if (out.kind === 'stale' || number !== signupRun) return;
+      if (out.kind === 'failed') return view.fail(out.error.message, () => void finishSignup(view, isNew, start));
+      if (out.pool.pendingArtists.length && Date.now() - began < ARTISTS_WAIT_MS) {
+        await new Promise((resolve) => setTimeout(resolve, ARTISTS_POLL_MS));
+        if (number !== signupRun) return;
+        continue;
+      }
+      if (!install(out.pool)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew, start));
+      const lost = out.pool.pendingArtists.map((id) => profile?.artistNames[id]).filter((name): name is string => !!name);
+      basis = history;
+      closeSignup();
+      enter('grow', start);
+      if (isNew) tree.focus(true);
+      else menu.toggle.focus();
+      if (lost.length) showNotice(TEXTS.artistsNotFound(lost), TEXTS.close);
+      return;
+    }
+  }
+
+  function closeSignup(): void {
+    signupRun++;
+    const el = signup?.view.el;
+    signup?.view.stop();
+    root.insertBefore(notices, live);
+    signup = null;
+    app.inert = false;
+    if (!el) return;
+    if (isStill() || app.hidden) el.remove();
+    else {
+      el.inert = true;
+      el.classList.add('leaving');
+      setTimeout(() => el.remove(), FLIGHT_MS);
+    }
+  }
+
+  /** Shows the graph of the current profile. After signing up, my circle moves from `start` into the middle and the branches grow out of it. */
+  function enter(motion: Motion, start: DOMRect | null = null): void {
+    app.hidden = false;
+    resetView();
+    recalculate();
+    render(motion);
+    announce(`${profile!.name}의 그래프예요. ${summary()}`);
+    const goal = tree.myPlace();
+    if (!start || !goal || isStill() || !start.width) return;
+    const flying = h('div', { class: 'flying', 'aria-hidden': 'true' });
+    Object.assign(flying.style, { width: `${goal.size}px`, height: `${goal.size}px`, left: `${goal.x - goal.size / 2}px`, top: `${goal.y - goal.size / 2}px` });
+    root.append(flying);
+    const from = `translate(${start.x + start.width / 2 - goal.x}px, ${start.y + start.height / 2 - goal.y}px) scale(${start.width / goal.size})`;
+    const flight = flying.animate([{ transform: from }, { transform: 'none' }], { duration: FLIGHT_MS, easing: 'cubic-bezier(.3, 0, .2, 1)' });
+    const land = () => flying.remove();
+    flight.onfinish = flight.oncancel = land;
+  }
+
+  function retake(): void {
+    openSignup(profile);
+  }
+
+  function deleteProfile(): void {
+    const erased = erase(storage);
+    forget();
+    if (!erased) showBlocked();
+  }
+
+  /** Back to the very beginning, here or because another tab deleted the profile. */
+  function forget(): void {
+    cancelPool();
+    unconfirmed = [];
+    busy(false);
+    hideNotice();
+    problem.close();
+    startup.hide();
+    menu.close();
+    dialog.close();
+    connect.close(false);
+    platforms.close(false);
+    finalPick.update([]);
+    finalPick.updateTaste([]);
+    profile = null;
+    history = [];
+    feedback = NO_FEEDBACK;
+    basis = [];
+    settings = { ...DEFAULT_SETTINGS };
+    results = null;
+    recommender = null;
+    degraded = false;
+    app.hidden = true;
+    openSignup(null);
+    announce('프로필을 삭제했어요.');
+  }
+
+  // ---- Actions ----------------------------------------------------------
+
+  function onPress(id: string, look: Look): void {
+    if (id === ME) {
+      showMe();
+      bringPanel();
+    } else if (look === 'rec' && isRecommended(id)) {
+      showDetails(id);
+      bringPanel();
+    } else listen(id);
+  }
+
+  /** Records the listen at once; the recommendations change when the songs around it have come (design doc 7.2). */
+  function listen(id: string): void {
+    if (history.at(-1) === id || !profile || !recommender) return;
+    history = appendListen(history, id);
+    // Listening to a song that was taken out of the recommendations is a change of mind.
+    feedback = restoreSong(feedback, id);
+    unconfirmed.push(id);
+    page = 'list';
+    selected = null;
+    problem.close();
+    if (!undo) hideNotice();
+    persist();
+    render(null);
+    announce(`들은 곡으로 기록했어요: ${songName(id)}.`);
+    void settleListen(id);
+  }
+
+  /** Takes the listens `gone` out of the history again, where they were just added. */
+  function takeBack(gone: ReadonlySet<string>, added: number): void {
+    const from = history.length - added;
+    history = history.filter((id, i) => !(i >= from && gone.has(id))).filter((id, i, kept) => id !== kept[i - 1]);
+    persist();
+  }
+
+  async function settleListen(id: string): Promise<void> {
+    busy(true, TEXTS.working(song(id).title), id);
+    const out = await requestPool();
+    if (out.kind === 'stale') return;
+    busy(false);
+    const added = unconfirmed;
+    unconfirmed = [];
+    if (out.kind === 'failed' || !install(out.pool)) {
+      const error = out.kind === 'failed' ? out.error : { code: 'bad_response', message: TEXTS.badAnswer };
+      return listenFailed(id, added, error);
+    }
+    const missing = new Set(out.pool.missing);
+    const gone = new Set(added.filter((x) => missing.has(x)));
+    if (gone.size) takeBack(gone, added.length);
+    basis = history;
+    recalculate();
+    render('listen');
+    announce(`${summary()}`);
+    if (gone.has(id)) showProblem(TEXTS.noInfo, null);
+    else if (recommender && !recommender.links.some((l) => l.a === id || l.b === id) && history.at(-1) === id) {
+      notice.show(TEXTS.noLinks, TEXTS.close);
+      announce(TEXTS.noLinks);
+    }
+  }
+
+  function listenFailed(id: string, added: string[], error: ApiError): void {
+    const pool = recommender!.songs;
+    const gone = new Set(added.filter((x) => !pool.has(x)));
+    if (!gone.has(id)) {
+      // The song is in the pool that is there: calculate with that.
+      unconfirmed = added;
+      basis = history;
+      recalculate();
+      render('listen');
+      showProblem(TEXTS.keptPool, () => { void settleListen(id); });
+      return;
+    }
+    takeBack(gone, added.length);
+    basis = history;
+    recalculate();
+    render('adjust');
+    showProblem(error.code === 'no_songs' ? error.message : TEXTS.songFailed(song(id).title), () => listen(id));
+  }
+
+  function showDetails(id: string): void {
+    page = 'song';
+    selected = id;
+    render(null);
+    const rank = shown()?.recommendations.find((r) => r.id === id)?.rank;
+    announce(`${rank}위 점수 내역을 보여줘요: ${songName(id)}`);
+  }
+
+  function showList(): void {
+    page = 'list';
+    selected = null;
+    render(null);
+  }
+
+  function showMe(): void {
+    page = 'me';
+    selected = null;
+    render(null);
+    announce('내 취향 요약을 보여줘요.');
+  }
+
+  function showFormula(next: Formula, id: string | null = null): void {
+    formula = next;
+    selected = id;
+    page = id === null ? 'list' : 'song';
+    render('adjust');
+    announce(`${next === 'new' ? '새 공식' : '옛 공식'} 그래프를 보여줘요. ${summary()}`);
+  }
+
+  /** In narrow windows the panel is below the graph: scroll so far that what was asked for can be read. */
+  function bringPanel(): void {
+    if (!isNarrow()) return;
+    const top = panel.el.getBoundingClientRect().top - window.innerHeight * 0.4;
+    if (top > 0) window.scrollBy({ top, behavior: isStill() ? 'auto' : 'smooth' });
+  }
+
+  let undo: { timer: ReturnType<typeof setTimeout> } | null = null;
+
+  /** A notice with 되돌리기 that goes away after five seconds. */
+  function offerUndo(message: string, onUndo: () => void): void {
+    if (undo) clearTimeout(undo.timer);
+    undo = { timer: setTimeout(hideNotice, UNDO_MS) };
+    showNotice(message, TEXTS.undo, onUndo);
+  }
+
+  /** Clears the listens and the adjustments of the recommendations together: both are a fresh start. */
+  function clearHistory(): void {
+    const adjusted = hasFeedback(feedback);
+    if (!history.length && !adjusted) return showNotice('지울 기록이 없어요.', '닫기');
+    const before = { history, feedback };
+    feedback = NO_FEEDBACK;
+    setHistory([]);
+    offerUndo(adjusted ? TEXTS.clearedAll : TEXTS.cleared, () => {
+      // Songs picked and adjustments made after the reset stay, on top of the restored ones.
+      feedback = {
+        removed: [...before.feedback.removed, ...feedback.removed.filter((id) => !before.feedback.removed.includes(id))],
+        moves: [...before.feedback.moves, ...feedback.moves],
+      };
+      setHistory(history.reduce(appendListen, before.history));
+      announce(`기록을 되돌렸어요. ${summary()}`);
+    });
+    announce(`${adjusted ? TEXTS.clearedAll : TEXTS.cleared} 5초 안에 되돌릴 수 있어요.`);
+  }
+
+  // ---- Adjusting the recommendations (live catalog docs 14) ----------------
+
+  /** Saves the new adjustments and shows the five again at once: no new pool is needed. */
+  function adjust(next: Feedback): void {
+    feedback = next;
+    persist();
+    recalculate();
+    render('adjust', true);
+  }
+
+  function moveRec(id: string, step: -1 | 1): void {
+    const order = results?.new.recommendations.map((r) => r.id) ?? [];
+    // The latest listen is kept with the move: until the next listen the two songs keep the ranks given here.
+    const next = moveSong(feedback, order, id, step, Date.now(), basis.at(-1) ?? null);
+    if (next === feedback) return;
+    adjust(next);
+    const rank = results?.new.recommendations.find((r) => r.id === id)?.rank;
+    announce(rank ? TEXTS.moved(song(id).title, rank) : TEXTS.movedOut(song(id).title));
+    panel.focusTool(id, step < 0 ? 'up' : 'down', order.indexOf(id));
+  }
+
+  function removeRec(id: string): void {
+    const order = results?.new.recommendations.map((r) => r.id) ?? [];
+    const next = removeSong(feedback, id);
+    if (next === feedback) return;
+    adjust(next);
+    panel.focusTool(id, 'remove', order.indexOf(id));
+    offerUndo(TEXTS.removed(song(id).title), () => {
+      adjust(restoreSong(feedback, id));
+      panel.focusTool(id, 'remove');
+      announce(`${TEXTS.restored(song(id).title)} ${summary()}`);
+    });
+    announce(`${TEXTS.removed(song(id).title)} 5초 안에 되돌릴 수 있어요. ${summary()}`);
+  }
+
+  function setHistory(next: string[]): void {
+    history = next;
+    basis = next;
+    unconfirmed = [];
+    resetView();
+    persist();
+    recalculate();
+    render('adjust');
+    void refreshQuietly();
+  }
+
+  function resetView(): void {
+    compare = false;
+    formula = 'new';
+    page = 'list';
+    selected = null;
+  }
+
+  // ---- Calculation and drawing ------------------------------------------
+
+  function shown(): Result | null {
+    return results && (results[formula] ?? results.new);
+  }
+
+  function isRecommended(id: string): boolean {
+    return shown()?.recommendations.some((r) => r.id === id) ?? false;
+  }
+
+  function recalculate(): void {
+    if (!profile || !recommender) return;
+    results = { new: recommender.recommend(profile, basis, settings, feedback), old: compare ? recommender.recommendOld(basis, feedback) : null };
+    // The details always belong to a song that is red right now.
+    if (selected !== null && !isRecommended(selected)) {
+      selected = null;
+      page = 'list';
+    }
+  }
+
+  let drawnSize = '';
+
+  /** motion null: the graph itself did not change. keepView: stay zoomed in. */
+  function render(motion: Motion | null, keepView = false): void {
+    if (!profile || !results) return;
+    menu.update(profile.name, history.length);
+    showPlatformInMenu(menu.el, profile.platform);
+    panel.update({ page, profile, history: basis, compare, formula, results, selected, settings, degraded });
+    tree.select(selected);
+    finalPick.update(results.new.recommendations.map((r) => recommender?.songs.get(r.id)).filter((s): s is NonNullable<typeof s> => !!s));
+    // '내 음악 취향' below the cards: the same weights as the new formula (core/shares.ts).
+    if (recommender) finalPick.updateTaste(genreShares(profile, recommender.songs, basis, settings, results.new.tasteWeight));
+    if (motion === null) return;
+    const size = viewport();
+    drawnSize = `${size.width}x${size.height}`;
+    tree.update(buildScene(shown()!, basis, size), motion, keepView);
+  }
+
+  function isNarrow(): boolean {
+    return typeof matchMedia === 'function' && matchMedia(NARROW).matches;
+  }
+
+  function viewport(): { width: number; height: number } {
+    const width = tree.el.clientWidth || 904;
+    return { width, height: isNarrow() ? Math.max(STACKED_HEIGHT, Math.round(STACKED_AREA / width)) : tree.el.clientHeight || 687 };
+  }
+
+  function onResize(): void {
+    if (app.hidden) return;
+    const { width, height } = viewport();
+    if (`${width}x${height}` === drawnSize) return;
+    render('none');
+  }
+
+  // ---- Messages and saving ----------------------------------------------
+
+  function summary(): string {
+    const recs = shown()?.recommendations ?? [];
+    return recs.length ? `추천 ${recs.length}곡: ${recs.map((r) => `${r.rank}위 ${song(r.id).title}`).join(', ')}` : '추천할 곡이 없어요.';
+  }
+
+  function announce(message: string): void {
+    // A trailing space makes screen readers repeat a message that did not change.
+    live.textContent = live.textContent === message ? `${message}\u00a0` : message;
+  }
+
+  function showNotice(message: string, action: string, onAction: (() => void) | null = null): void {
+    notice.show(message, action, onAction);
+    announce(message);
+  }
+
+  /** A failure with a way to try again (or just to close it). */
+  function showProblem(message: string, onRetry: (() => void) | null): void {
+    problem.show(message, onRetry ? TEXTS.retry : TEXTS.close, onRetry);
+    announce(message);
+  }
+
+  function hideNotice(): void {
+    if (undo) clearTimeout(undo.timer);
+    undo = null;
+    if (notice.close() && !app.hidden) menu.toggle.focus();
+  }
+
+  function hideProblem(): void {
+    if (problem.close() && !app.hidden) menu.toggle.focus();
+  }
+
+  function persist(): void {
+    const saved = save(storage, { profile, history, settings, feedback });
+    if (!saved && canSave) showBlocked();
+    canSave = saved;
+  }
+
+  // Every tab saves the whole state, so a tab left behind would erase what another one recorded.
+  window.addEventListener('storage', (e) => {
+    if (e.key !== STORAGE_KEY && !LEGACY_KEYS.includes(e.key ?? '') && e.key !== null) return;
+    const latest = load(storage);
+    if (latest.status !== 'ok') return;
+    if (!latest.profile) {
+      if (profile) forget();
+      return;
+    }
+    const isFirst = profile === null;
+    const changed = isFirst || JSON.stringify([tasteOf(profile!), history]) !== JSON.stringify([tasteOf(latest.profile), latest.history]);
+    ({ profile, history, settings, feedback } = latest);
+    basis = history;
+    unconfirmed = [];
+    if (isFirst) {
+      closeSignup();
+      void boot('none', null);
+      return;
+    }
+    // Questions that are open here stay open; their answers replace only the profile.
+    recalculate();
+    render('adjust');
+    if (changed) void refreshQuietly();
+  });
+
+  function showBlocked(): void {
+    showNotice('이 브라우저에서는 저장할 수 없어요. 새로고침하면 처음부터 시작해요.', '닫기');
+  }
+
+  const MESSAGES: Partial<Record<LoadStatus, string>> = {
+    damaged: '저장된 기록을 읽지 못해 새로 시작했어요.',
+    'no-profile': '저장된 취향을 읽지 못했어요. 들은 기록은 그대로예요.',
+  };
+  if (profile) {
+    if (loaded.migrated) persist();
+    void boot('none', null);
+  } else openSignup(null, history.length ? `전에 들은 기록 ${history.length}개를 이어서 쓸게요. 이름과 취향만 알려 주세요.` : undefined);
+  if (loaded.status === 'blocked') showBlocked();
+  const message = MESSAGES[loaded.status];
+  if (message) {
+    if (profile) persist();
+    showNotice(message, '닫기');
+  }
+}
+
+const isStill = () => document.hidden || typeof Element.prototype.animate !== 'function'
+  || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+/** What the shapes and lines mean, and how to move around. Shown on demand. */
+function createLegend(): HTMLElement {
+  const toggle = h('button', { type: 'button', class: 'quiet', 'aria-expanded': 'false', 'aria-controls': 'legend' }, '표시 설명');
+  const popup = h('div', { id: 'legend', class: 'popover legend', hidden: true },
+    h('ul', {}, ...([
+      ['key-me', '나. 누르면 내 취향 요약'], ['key-rec', '추천 곡과 순위'], ['key-taste', '가입할 때 고른 취향에 맞는 곡. 다른 표시와 겹치면 빨간 테두리가 둘러져요'],
+      ['key-latest', '방금 들은 곡'], ['key-heard', '전에 들은 곡'], ['key-song', '아직 듣지 않은 곡. 취향에 가까운 곡일수록 크고 가까이 있어요'],
+      ['key-listen', '나와 들은 곡 사이. 최근에 들을수록 굵어요'], ['key-path', '추천 곡까지 가장 강한 연결'], ['key-line', '그 밖의 연결'],
+      ['key-dashed', '함께 들은 데이터가 없어 곡 정보로만 연결'],
+    ] as const).map(([key, text]) => h('li', {}, h('i', { class: key }, key === 'key-rec' ? '1' : ''), h('span', {}, text)))),
+    h('p', { class: 'note' }, '확대: 휠이나 두 손가락, +와 − 버튼. 확대하면 노래 제목이 나와요.'),
+    h('p', { class: 'note' }, '키보드: Tab으로 그래프에 들어가 방향키로 움직이고 Enter로 눌러요.'));
+  const el = h('div', { class: 'legend-box' }, toggle, popup);
+  const show = (on: boolean) => {
+    popup.hidden = !on;
+    setAttrs(toggle, { 'aria-expanded': String(on) });
+  };
+  toggle.addEventListener('click', () => show(popup.hasAttribute('hidden')));
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || popup.hidden) return;
+    show(false);
+    toggle.focus();
+  });
+  window.addEventListener('pointerdown', (e) => {
+    if (!el.contains(e.target as Node)) show(false);
+  });
+  return el;
+}

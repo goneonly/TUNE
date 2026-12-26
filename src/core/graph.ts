@@ -1,0 +1,135 @@
+// Graph construction, docs 5.1. Runs once at start-up.
+import { byValueThenId } from './order.ts';
+import { cosine, norm } from './tags.ts';
+import type { TagVector } from './tags.ts';
+import type { Dataset, Link } from './types.ts';
+
+const BETA = 0.5; // share of co-listening in the blended weight
+const TOP_LINES = 5; // lines kept per song, and tag neighbours considered per song
+const MIN_TAG_SIM = 0.3;
+
+export interface Graph {
+  /** All song ids in ascending order; every other array uses these positions. */
+  ids: string[];
+  index: Map<string, number>;
+  vectors: TagVector[];
+  hasTags: boolean[];
+  /** Pruned lines (step 6). */
+  links: Link[];
+  neighbors: { to: number; link: Link }[][];
+  /** Raw co-listen scores C, symmetric. */
+  rawScores: Map<number, number>[];
+  /** Normalized co-listen strength of any pair, 0..1. */
+  coListen(a: number, b: number): number;
+  /** Tag similarity of any pair, 0..1. */
+  tagSim(a: number, b: number): number;
+}
+
+export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, TagVector>): Graph {
+  const ids = dataset.nodes.map((n) => n.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const index = new Map(ids.map((id, i) => [id, i]));
+  const n = ids.length;
+  const empty: TagVector = new Map();
+  const vectors = ids.map((id) => vectorsById.get(id) ?? empty);
+  const hasTags = vectors.map((v) => norm(v) > 0);
+
+  const rawScores: Map<number, number>[] = ids.map(() => new Map());
+  for (const { source, target, score } of dataset.edges) {
+    const a = index.get(source);
+    const b = index.get(target);
+    if (a === undefined || b === undefined || a === b || !(score > 0)) continue;
+    rawScores[a]!.set(b, score);
+    rawScores[b]!.set(a, score);
+  }
+
+  // Step 1: divide by both songs' totals so popular songs do not win by volume alone.
+  // With listenCounts a song's total is its listen count (design 6.1): lists may be missing in a pool.
+  const totals = rawScores.map((row, a) => {
+    if (row.size === 0) return 0; // no co-listen data
+    const listens = dataset.listenCounts?.[ids[a]!];
+    return listens !== undefined ? Math.max(1, listens) : [...row.values()].reduce((sum, x) => sum + x, 0);
+  });
+  const normalized = rawScores.map((row, a) =>
+    new Map([...row].map(([b, score]) => [b, score / Math.sqrt(totals[a]! * totals[b]!)])));
+
+  // Step 2: scale by the 95th percentile (nearest rank) over undirected lines.
+  const values = normalized.flatMap((row, a) => [...row].filter(([b]) => a < b).map(([, c]) => c));
+  values.sort((x, y) => x - y);
+  const p95 = values[Math.ceil(0.95 * values.length) - 1] ?? 1;
+  const coListen = (a: number, b: number) => Math.min(1, (normalized[a]!.get(b) ?? 0) / p95);
+
+  // Step 3.
+  const sims = new Float64Array(n * n);
+  for (let a = 0; a < n; a++) {
+    for (let b = a + 1; b < n; b++) sims[a * n + b] = sims[b * n + a] = cosine(vectors[a]!, vectors[b]!);
+  }
+  const tagSim = (a: number, b: number) => sims[a * n + b]!;
+
+  // Step 4: a pair is a candidate through co-listening or through close tags.
+  const pairs = new Set<number>(); // a * n + b with a < b
+  const addPair = (a: number, b: number) => pairs.add(Math.min(a, b) * n + Math.max(a, b));
+  for (let a = 0; a < n; a++) {
+    for (const b of rawScores[a]!.keys()) addPair(a, b);
+    ids.map((_, b) => b)
+      .filter((b) => b !== a)
+      .sort((x, y) => byValueThenId(tagSim(a, x), ids[x]!, tagSim(a, y), ids[y]!))
+      .slice(0, TOP_LINES)
+      .filter((b) => tagSim(a, b) >= MIN_TAG_SIM)
+      .forEach((b) => addPair(a, b));
+  }
+
+  // Step 5.
+  const weigh = (a: number, b: number) => {
+    if (totals[a] === 0 || totals[b] === 0) return tagSim(a, b);
+    if (!hasTags[a] || !hasTags[b]) return coListen(a, b);
+    return BETA * coListen(a, b) + (1 - BETA) * tagSim(a, b);
+  };
+  const candidates = [...pairs].map((key) => {
+    const a = Math.floor(key / n);
+    const b = key % n;
+    return { a, b, w: weigh(a, b), name: `${ids[a]} ${ids[b]}` };
+  });
+  candidates.sort((x, y) => byValueThenId(x.w, x.name, y.w, y.name));
+
+  // Step 6: strongest lines of each song, plus a maximum spanning forest (Kruskal).
+  const kept = new Set<(typeof candidates)[number]>();
+  const used = new Array<number>(n).fill(0);
+  const group = ids.map((_, i) => i);
+  const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i]!)));
+  for (const line of candidates) {
+    // Strongest first, so a song's first five lines are its top five.
+    if (used[line.a]!++ < TOP_LINES) kept.add(line);
+    if (used[line.b]!++ < TOP_LINES) kept.add(line);
+    const [rootA, rootB] = [find(line.a), find(line.b)];
+    if (rootA !== rootB) {
+      group[rootA] = rootB;
+      kept.add(line);
+    }
+  }
+
+  // Step 7: groups that are still apart (such as the few jazz songs) get their closest pair by tags,
+  // so that someone who has heard a whole group can still be recommended something.
+  const apart: typeof candidates = [];
+  for (let a = 0; a < n; a++) {
+    for (let b = a + 1; b < n; b++) {
+      if (find(a) !== find(b) && tagSim(a, b) > 0) apart.push({ a, b, w: weigh(a, b), name: `${ids[a]} ${ids[b]}` });
+    }
+  }
+  apart.sort((x, y) => byValueThenId(x.w, x.name, y.w, y.name));
+  for (const line of apart) {
+    const [rootA, rootB] = [find(line.a), find(line.b)];
+    if (rootA === rootB) continue;
+    group[rootA] = rootB;
+    kept.add(line);
+  }
+
+  const neighbors: Graph['neighbors'] = ids.map(() => []);
+  const links = [...kept].map(({ a, b, w }) => {
+    const link: Link = { a: ids[a]!, b: ids[b]!, w, coListen: coListen(a, b), tagSim: tagSim(a, b) };
+    neighbors[a]!.push({ to: b, link });
+    neighbors[b]!.push({ to: a, link });
+    return link;
+  });
+
+  return { ids, index, vectors, hasTags, links, neighbors, rawScores, coListen, tagSim };
+}

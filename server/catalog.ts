@@ -1,0 +1,296 @@
+// "Use what is stored, fetch what is not" (design doc 5.2). The only place that mixes the store and the services.
+import { plainTitle, regionOf } from '../scripts/select.mjs';
+import { METADATA_BATCH, POPULARITY_BATCH, TTL } from './config.ts';
+import { createStats } from './cache.ts';
+import type { CacheArea, CacheStats } from './cache.ts';
+import { genresFromTags } from './db.ts';
+import type { Db, RawTag, SongInfo, SongRow } from './db.ts';
+import { createSources } from './sources.ts';
+import type { RecordingMetadata, Sources } from './sources.ts';
+import { isAbort } from './upstream.ts';
+import type { Priority, Upstream } from './upstream.ts';
+
+export interface SimilarEntry { id: string; score: number }
+
+export interface Catalog {
+  /** ② Songs listened to together with this one, best first. Stored when fresh, else fetched; an old list when fetching fails. */
+  similar(id: string, priority: Priority, signal?: AbortSignal): Promise<SimilarEntry[]>;
+  /** No network. A list of any age, or null when we never had one. */
+  cachedSimilar(id: string): SimilarEntry[] | null;
+  /** ④ for the songs that are not stored (or too old), 100 at a time. */
+  loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal): Promise<void>;
+  /** ⑤ for the songs without a listen count (or too old), 1000 at a time. */
+  loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal): Promise<void>;
+  /** ⑦ + ⑤: the most listened songs of an artist, one per title. */
+  topSongs(artistId: string, count: number, priority: Priority, signal?: AbortSignal): Promise<string[]>;
+  /** ③ Similar artists, most similar first. */
+  similarArtists(artistId: string, priority: Priority, signal?: AbortSignal): Promise<string[]>;
+
+  /** The rest of the server reads and writes the same store and calls the same services. */
+  db: Db;
+  sources: Sources;
+  now(): number;
+  /** Songs that stand for a genre (bootstrap.json), best first. */
+  genreSeeds: Record<string, string[]>;
+  /** Hit, stale and miss counters (server/cache.ts), shared with search, previews and covers. */
+  stats: CacheStats;
+}
+
+export interface CatalogOptions {
+  db: Db;
+  upstream: Upstream;
+  now?: () => number;
+  genreSeeds?: Record<string, string[]>;
+  stats?: CacheStats;
+}
+
+const MAX_STORED_TAGS = 30;
+
+/** What we keep of ④ (design doc 4.1): the songs's tags and the genres of each artist. */
+export function toSongInfo(id: string, meta: RecordingMetadata): SongInfo {
+  const best = (list: RawTag[]) => [...list].sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : 1)).slice(0, MAX_STORED_TAGS);
+  const artistTags = meta.tag.artist;
+  const owned = artistTags.some((t) => t.artist_mbid !== undefined);
+  return {
+    id,
+    title: meta.recording.name,
+    artist: meta.artist.name,
+    releaseDate: meta.recording.first_release_date ?? (meta.release?.year ? String(meta.release.year) : null),
+    album: meta.release?.name ?? null,
+    coverRelease: meta.release?.caa_release_mbid ?? null,
+    coverId: meta.release?.caa_id ?? null,
+    releaseGroup: meta.release?.release_group_mbid ?? null,
+    lengthMs: meta.recording.length ?? null,
+    region: regionOf(meta as never),
+    tags: { recording: best(meta.tag.recording), artist: best(artistTags) },
+    artists: meta.artist.artists.map((artist) => {
+      const mine = owned ? artistTags.filter((t) => t.artist_mbid === artist.artist_mbid)
+        : meta.artist.artists.length === 1 ? artistTags : null;
+      return { id: artist.artist_mbid, name: artist.name, genres: mine === null ? null : genresFromTags(mine) };
+    }),
+  };
+}
+
+const byIdOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const aborted = () => new DOMException('aborted', 'AbortError');
+
+/**
+ * Batched requests for many ids (④ and ⑤) where one id is never asked for twice at the same time: an id that is
+ * already on its way is waited for instead. A user request does not wait for a background one (that one may sit
+ * behind other background requests); it asks itself.
+ */
+function createBatchLoader(size: number, fetchBatch: (batch: string[], priority: Priority, signal?: AbortSignal) => Promise<void>) {
+  const jobs = new Map<string, { done: Promise<void>; priority: Priority }>();
+  /** Resolves with the first failure of this caller's own batches, or undefined. */
+  async function run(ids: readonly string[], priority: Priority, signal?: AbortSignal, join = true): Promise<unknown> {
+    const joined: Promise<void>[] = [];
+    const own: string[] = [];
+    for (const id of ids) {
+      const job = join ? jobs.get(id) : undefined;
+      if (job && (priority === 'background' || job.priority === 'user')) joined.push(job.done);
+      else own.push(id);
+    }
+    let failure: unknown;
+    const work: Promise<void>[] = [];
+    for (let i = 0; i < own.length; i += size) {
+      const batch = own.slice(i, i + size);
+      const request = signal?.aborted ? Promise.reject(aborted()) : fetchBatch(batch, priority, signal);
+      const job = { done: request.then(() => {}, () => {}), priority };
+      for (const id of batch) jobs.set(id, job);
+      void job.done.then(() => { for (const id of batch) if (jobs.get(id) === job) jobs.delete(id); });
+      work.push(request.catch((error: unknown) => { failure ??= error; }));
+    }
+    await Promise.all([...work, ...joined]);
+    return failure;
+  }
+  return { run, busy: (id: string) => jobs.has(id) };
+}
+
+export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, stats = createStats() }: CatalogOptions): Catalog {
+  const sources = createSources(upstream);
+  const refreshing = new Set<string>();
+
+  /** Stale-while-revalidate: one background refresh per key at a time; its failure keeps the old data. */
+  function refreshInBackground(area: CacheArea, key: string, work: () => Promise<unknown>) {
+    if (refreshing.has(key)) return;
+    refreshing.add(key);
+    stats.refresh(area);
+    void Promise.resolve().then(work).catch(() => {}).finally(() => refreshing.delete(key));
+  }
+
+  async function fetchList(id: string, priority: Priority, signal?: AbortSignal) {
+    db.saveList(id, await sources.similarRecordings(id, { priority, signal }), now());
+  }
+
+  async function similar(id: string, priority: Priority, signal?: AbortSignal) {
+    const state = db.getListState(id);
+    if (state && now() - state.fetchedAt < (state.size > 0 ? TTL.similar : TTL.similarEmpty)) {
+      if (priority === 'user') stats.hit('lists');
+      return db.getList(id);
+    }
+    // An old list answers a user at once; a background call is the refresh itself.
+    if (state && priority === 'user') {
+      stats.stale('lists');
+      refreshInBackground('lists', `list:${id}`, () => fetchList(id, 'background'));
+      return db.getList(id);
+    }
+    if (priority === 'user') stats.miss('lists');
+    try {
+      await fetchList(id, priority, signal);
+      return db.getList(id);
+    } catch (error) {
+      if (state && !signal?.aborted && !isAbort(error)) return db.getList(id); // an old list is better than none
+      throw error;
+    }
+  }
+
+  const cachedSimilar = (id: string) => (db.getListState(id) ? db.getList(id) : null);
+
+  const songNeedsInfo = (row: SongRow | undefined) => {
+    if (!row || row.meta_at === null) return true;
+    return now() - row.meta_at > (row.meta_missing ? TTL.songMissing : TTL.song);
+  };
+  /**
+   * Old information that a caller has to wait for anyway: none at all, "unknown" (a song that may exist now), and a
+   * song stored without any release, like part of the shipped songs (db.ts importBootstrap), so that the first pool
+   * that needs it gets its album, cover and year. Other old information is used while it is refreshed.
+   */
+  const mustWait = (row: SongRow | undefined) =>
+    !row || row.meta_at === null || row.meta_missing === 1 || (row.album === null && row.cover_release === null && row.release_group === null);
+
+  const songLoader = createBatchLoader(METADATA_BATCH, async (batch, priority, signal) => {
+    const found = await sources.recordingMetadata(batch, { priority, signal });
+    const at = now();
+    const absent: string[] = [];
+    for (const [id, meta] of found) {
+      if (meta === null) absent.push(id);
+      else db.saveSongInfo(toSongInfo(id, meta), at);
+    }
+    db.markSongsMissing(absent, at);
+  });
+
+  /** Splits what is old into what must be waited for and what is refreshed in the background (stale-while-revalidate). */
+  function plan<T>(area: CacheArea, ids: readonly string[], priority: Priority, rows: Map<string, T>,
+    old: (row: T | undefined) => boolean, wait: (row: T | undefined) => boolean, batch: number) {
+    const first: string[] = [];
+    const later: string[] = [];
+    for (const id of ids) {
+      const row = rows.get(id);
+      if (!old(row)) { if (priority === 'user') stats.hit(area); continue; }
+      if (priority === 'background' || wait(row)) { first.push(id); if (priority === 'user') stats.miss(area); }
+      else { later.push(id); stats.stale(area); }
+    }
+    // Old songs that fit in the batches that are sent anyway go along for free.
+    const room = first.length === 0 ? 0 : Math.ceil(first.length / batch) * batch - first.length;
+    return { now: [...first, ...later.slice(0, room)], later: later.slice(room) };
+  }
+
+  async function loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal) {
+    const unique = [...new Set(ids)];
+    const { now: wanted, later } = plan('songs', unique, priority, db.getSongs(unique), songNeedsInfo, mustWait, METADATA_BATCH);
+    if (later.length > 0) refreshInBackground('songs', `songs:${later.join()}`, () => songLoader.run(later, 'background'));
+    if (wanted.length === 0) return;
+    let failure = await songLoader.run(wanted, priority, signal);
+    // A song that someone else's request was bringing and did not bring (it was cancelled or failed): ask ourselves.
+    const left = () => { const after = db.getSongs(wanted); return wanted.filter((id) => after.get(id)?.meta_at == null); };
+    if (failure === undefined && !signal?.aborted && left().length > 0) failure = await songLoader.run(left(), priority, signal, false);
+    if (failure === undefined && signal?.aborted) failure = aborted();
+    if (failure === undefined) return;
+    // Old information (or "unknown") is good enough; only a song we have nothing for makes this a failure.
+    if (left().length > 0) throw failure;
+  }
+
+  const listenLoader = createBatchLoader(POPULARITY_BATCH, async (batch, priority, signal) => {
+    const found = await sources.popularity(batch, { priority, signal });
+    db.setListens(batch.map((id) => [id, found.get(id) ?? null] as const), now());
+  });
+
+  async function loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal) {
+    const rows = db.getSongs([...new Set(ids)]);
+    const known = new Map([...rows].filter(([, row]) => !row.meta_missing));
+    const sorted = [...known.keys()].sort(byIdOrder);
+    const { now: wanted, later } = plan('listens', sorted, priority, known,
+      (row) => row!.listens_at === null || now() - row!.listens_at > TTL.listens, (row) => row!.listens_at === null, POPULARITY_BATCH);
+    if (later.length > 0) refreshInBackground('listens', `listens:${later.join()}`, () => listenLoader.run(later, 'background'));
+    if (wanted.length === 0) return;
+    let failure = await listenLoader.run(wanted, priority, signal);
+    const left = () => { const after = db.getSongs(wanted); return wanted.filter((id) => after.get(id)?.listens_at == null); };
+    if (failure === undefined && !signal?.aborted && left().length > 0) failure = await listenLoader.run(left(), priority, signal, false);
+    if (failure === undefined && signal?.aborted) failure = aborted();
+    if (failure === undefined) return;
+    if (left().length > 0) throw failure;
+  }
+
+  /** One song per title, the most listened one; best first. */
+  const bestPerTitle = (rows: SongRow[]) => {
+    const byTitle = new Map<string, SongRow>();
+    for (const row of rows) {
+      const key = plainTitle(row.title);
+      const known = byTitle.get(key);
+      const better = !known || (row.listens ?? 0) > (known.listens ?? 0) || ((row.listens ?? 0) === (known.listens ?? 0) && row.id < known.id);
+      if (better) byTitle.set(key, row);
+    }
+    return [...byTitle.values()].sort((a, b) => (b.listens ?? 0) - (a.listens ?? 0) || byIdOrder(a.id, b.id));
+  };
+
+  async function fetchArtistSongs(artistId: string, priority: Priority, signal?: AbortSignal) {
+    const recordings = await sources.artistRecordings(artistId, { priority, signal });
+    db.addNamedSongs(recordings);
+    db.setTopAt(artistId, now());
+  }
+
+  async function topSongs(artistId: string, count: number, priority: Priority, signal?: AbortSignal) {
+    const artist = db.getArtists([artistId]).get(artistId);
+    const fresh = artist?.top_at != null && now() - artist.top_at < TTL.top;
+    let rows = bestPerTitle(db.songsOfArtist(artistId));
+    if (rows.length >= count) {
+      if (priority === 'user') (fresh ? stats.hit : stats.stale)('artistSongs');
+      if (!fresh) refreshInBackground('artistSongs', `top:${artistId}`, () => fetchArtistSongs(artistId, 'background'));
+    } else if (!fresh) {
+      if (priority === 'user') stats.miss('artistSongs');
+      try {
+        await fetchArtistSongs(artistId, priority, signal);
+        rows = bestPerTitle(db.songsOfArtist(artistId));
+      } catch (error) {
+        if (rows.length === 0) throw error;
+      }
+    }
+    if (rows.length > 0) {
+      try {
+        // All songs, not only one per title: the title that wins is the one that was listened to most.
+        await loadListens(db.songsOfArtist(artistId).map((row) => row.id), priority, signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+      rows = bestPerTitle(db.songsOfArtist(artistId));
+    }
+    return rows.slice(0, count).map((row) => row.id);
+  }
+
+  async function similarArtists(artistId: string, priority: Priority, signal?: AbortSignal) {
+    const stored = db.getSimilarArtists(artistId);
+    if (stored.at !== null && now() - stored.at < TTL.similarArtists) {
+      if (priority === 'user') stats.hit('similarArtists');
+      return stored.ids;
+    }
+    if (stored.at !== null && priority === 'user') {
+      stats.stale('similarArtists');
+      refreshInBackground('similarArtists', `artists:${artistId}`, async () => {
+        db.saveSimilarArtists(artistId, await sources.similarArtists(artistId, { priority: 'background' }), now());
+      });
+      return stored.ids;
+    }
+    if (priority === 'user') stats.miss('similarArtists');
+    try {
+      const rows = await sources.similarArtists(artistId, { priority, signal });
+      db.saveSimilarArtists(artistId, rows, now());
+      return rows.map((row) => row.id);
+    } catch (error) {
+      if (stored.at !== null && !signal?.aborted && !isAbort(error)) return stored.ids;
+      throw error;
+    }
+  }
+
+  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, db, sources, now, genreSeeds, stats };
+}
+

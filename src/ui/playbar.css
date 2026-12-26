@@ -1,0 +1,83 @@
+/* The play bar (playbar.ts): a floating translucent mini player at the bottom, centred under the graph.
+   A mock for now: everything is visibly disabled. */
+
+.playbar {
+  position: fixed;
+  z-index: 11;
+  bottom: 14px;
+  left: calc((100vw - var(--panel)) / 2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  width: min(640px, calc(100vw - var(--panel) - 32px));
+  height: 64px;
+  padding: 0 16px 0 8px;
+  background: rgb(255 255 255 / 68%);
+  border: 1px solid rgb(0 0 0 / 7%);
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 10%), 0 1px 3px rgb(0 0 0 / 6%);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  transform: translateX(-50%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .playbar { background: rgb(250 250 252 / 96%); }
+}
+
+.pb-now { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pb-art {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  background: linear-gradient(135deg, #e9e9ee, #cfcfd6) center / cover no-repeat;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 6%);
+}
+.pb-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.pb-title, .pb-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-title { font-size: 13px; font-weight: 600; }
+.playbar[data-state="empty"] .pb-title { color: var(--muted); }
+.pb-sub { color: var(--muted); font-size: 12px; }
+
+.pb-center { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.pb-transport { display: flex; align-items: center; gap: 8px; }
+.pb-btn { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; }
+.pb-btn svg { display: block; }
+.pb-play svg { width: 24px; height: 24px; }
+.playbar .pb-btn[aria-disabled="true"] { color: #b8b8bd; cursor: default; }
+
+.pb-progress { display: flex; align-items: center; gap: 8px; width: 200px; }
+.pb-time { flex: none; color: #a1a1a6; font-size: 10px; font-variant-numeric: tabular-nums; }
+.pb-track { position: relative; flex: 1; height: 3px; overflow: hidden; background: rgb(0 0 0 / 8%); border-radius: 2px; }
+.pb-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--muted); transition: width .1s linear; }
+
+.pb-end { display: flex; justify-content: flex-end; }
+
+/* Keep what is under it clear: the row below the graph (rule, legend, zoom) and the notices sit above the bar. */
+.app:has(> .playbar) .tree-area { padding-bottom: 92px; }
+body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { bottom: 96px; }
+
+/* Narrow screens: the page scrolls (graph, then the panel), so a fixed bar would always sit on something
+   (the zoom row, '최종 선택', list rows). Here the bar joins the page flow as its last block instead. */
+@media (max-width: 899px) {
+  .playbar {
+    position: static;
+    flex: none;
+    width: min(640px, calc(100% - 24px));
+    margin: 12px auto;
+    transform: none;
+  }
+  .app:has(> .playbar) .tree-area { padding-bottom: 0; }
+  body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { bottom: 16px; }
+}
+
+@media (max-width: 599px) {
+  .playbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding-right: 8px; }
+  .pb-progress, .pb-prev, .pb-next, .pb-end { display: none; }
+  .pb-play { width: 44px; height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pb-fill { transition: none; }
+}

@@ -1,0 +1,696 @@
+/** Places the whole tree around its root, like branches growing in every direction. Pure geometry: no DOM. */
+
+export interface Point { x: number; y: number }
+export interface Size { width: number; height: number }
+export interface LayoutNode {
+  id: string;
+  /** null for a root. The old formula can have several roots. */
+  parent: string | null;
+  /** Strength of the line to the parent, 0..1. Among siblings, the stronger lines are drawn shorter. */
+  weight?: number;
+}
+/** Size of a drawn node. `minor` marks a small grey node that has no name, whatever its height. */
+export interface NodeBox extends Size { minor?: boolean }
+
+/** Room kept free along the edges of the view, for labels. */
+const MARGIN = 24;
+/** Names keep this distance from the edge of the view, or they look cut off. */
+const LABEL_INSET = 6;
+/** Nodes are wide and flat, so a horizontal distance counts for less than a vertical one. */
+const FLAT = 0.72;
+const TICKS = 240;
+
+// Tuned on the real trees until they looked like the reference: long main branches that end in small fans.
+// Lengths are in units of the even spacing between nodes.
+/** Nodes push each other apart up to this distance. */
+const REACH = 3;
+const CHARGE = 0.12;
+/** Length of a line to a leaf, and how much longer it gets with the size of the branch behind it. */
+const SHORT = 0.3;
+const GROW = 0.7;
+/** Extra length of the lines at the root (half as much one step further) and extra push of the nodes there: names go here. */
+const NEAR_ROOT = 0.5;
+const ROOM = 4;
+/** Nodes closer than this, in px, would soon touch: they are pushed apart much harder. */
+const CLEAR = 13;
+const PULL = 0.35;
+/** Keeps a branch growing away from where it came from, instead of folding back. */
+const BEND = 0.4;
+const STRAIGHT = 0.9;
+/** Lines push away nodes that are closer than this. */
+const NEAR = 0.6;
+const EDGE = 1;
+/** Distance that nodes keep from lines at all costs, reached after RAMP ticks. */
+const FLOOR = 0.08;
+const RAMP = 100;
+/** Pull of the middle of the view on the root. */
+const CENTRE = 4;
+const WALL = 1;
+
+/** Free space, in px, between a node and the lines and nodes around it. */
+const SPACE = 3;
+/** At most this much of it may be missing in the end. */
+const SLACK = 1.5;
+const CLEAR_TICKS = 25;
+/** Furthest move in one of these ticks, in px. */
+const CLEAR_STEP = 5;
+/** Nodes larger than the grey ones have names, which need this much space between them, if there is any. */
+const NAME_SPACE = 34;
+const NAME_TICKS = 24;
+/** Rounds of shifting in one attempt, with leaves and twigs hung elsewhere in between. */
+const ROUNDS = 12;
+/**
+ * A crowded tree can end with nodes that found no free place, or with the root far from the middle (as a share of the view).
+ * Then it starts again from another angle, this many times in all, and the best attempt counts.
+ */
+const TURNS = 8;
+const OFF_CENTRE = 0.2;
+/** With more than this share of the nodes in trouble there is simply no room, and more attempts only take time. */
+const HOPELESS = 0.5;
+/** A first attempt in trouble says little (a deep tree on a narrow view was fine from the second angle): this many are made before giving up. */
+const PATIENCE = 2;
+/** Size up to which a branch may be hung elsewhere as a whole. */
+const TWIG = 6;
+const GREY: Size = { width: 14, height: 5 };
+/** Length of a line to the strongest sibling and to the weakest, as a share of the usual length. */
+const STRONG_LENGTH = 0.55;
+const WEAK_LENGTH = 1.5;
+/** Strongest hold of a line, as a multiple of PULL. */
+const STIFF = 2.5;
+/** Up to this many siblings and from this spacing between nodes (px) on, the full contrast in length is shown. */
+const SIBLINGS = 16;
+const ROOMY = 50;
+
+/**
+ * Centre of every node, in pixels inside `view` (0,0 = top left). `root` sits near the middle.
+ * The same input always gives the same result. `sizeOf` is the size of the drawn node: no line passes through or
+ * right beside a node it does not belong to. The arrangement as a whole does not depend on the sizes.
+ *
+ * It starts from a fan-shaped arrangement without crossings and lets the nodes push each other apart.
+ * In one step a node and a line near it may together use up only part of the distance between them,
+ * so no crossing can appear on the way.
+ */
+export function layoutTree(
+  nodes: readonly LayoutNode[], root: string, view: Size, sizeOf: (id: string) => NodeBox = () => GREY,
+): Map<string, Point> {
+  const tree = readTree(nodes, root);
+  const n = tree.ids.length;
+  if (!n) return new Map();
+  const box = { w: Math.max(1, (view.width - 2 * MARGIN) * FLAT), h: Math.max(1, view.height - 2 * MARGIN) };
+  const sizes = tree.ids.map(sizeOf);
+  const core = Math.max(sizes[0]!.width * FLAT, sizes[0]!.height) / 2;
+  let best: { x: Float64Array; y: Float64Array; faults: number } | undefined;
+  for (let turn = 0; turn < TURNS && !(best && (best.faults < 1 || (turn >= PATIENCE && best.faults > HOPELESS * tree.ids.length))); turn++) {
+    const { x, y } = fan(tree, box, turn);
+    relax(tree, x, y, box, core);
+    const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * FLAT), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height));
+    const off = Math.max(Math.abs(x[0]! / box.w), Math.abs(y[0]! / box.h));
+    const faults = stuck + countCrossings(tree, x, y) + (off > OFF_CENTRE ? 1 + off : 0);
+    if (!best || faults < best.faults) best = { x, y, faults };
+  }
+  const { x, y } = best!;
+  return new Map(tree.ids.map((id, i) => [id, {
+    x: view.width / 2 + x[i]! / FLAT,
+    y: view.height / 2 + y[i]!,
+  }]));
+}
+
+interface Tree {
+  /** Parents come before their children; index 0 is the main root. */
+  ids: string[];
+  /** Index of the parent. Other roots hang from the main one here (parent 0), but `loose` marks that no line is drawn. */
+  parent: Int32Array;
+  loose: Uint8Array;
+  children: number[][];
+  /** Number of nodes in the subtree, itself included. */
+  size: Float64Array;
+  /** Share of the usual length of the line to the parent: short for the strongest of its siblings, long for weak ones. */
+  stretch: Float64Array;
+}
+
+function readTree(nodes: readonly LayoutNode[], root: string): Tree {
+  const known = new Map(nodes.map((n) => [n.id, n]));
+  const below = new Map<string, string[]>();
+  const tops: string[] = [];
+  for (const { id, parent } of known.values()) {
+    if (id === root) continue;
+    if (parent === null || !known.has(parent)) tops.push(id);
+    else below.set(parent, [...(below.get(parent) ?? []), id]);
+  }
+  const ids: string[] = known.has(root) ? [root] : tops.splice(0, 1);
+  const parent = [-1];
+  const loose = [0];
+  const children: number[][] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const own = below.get(ids[i]!) ?? [];
+    children.push([]);
+    for (const id of i ? own : [...own, ...tops]) {
+      children[i]!.push(ids.length);
+      parent.push(i);
+      loose.push(own.includes(id) ? 0 : 1);
+      ids.push(id);
+    }
+  }
+  const size = new Float64Array(ids.length).fill(1);
+  for (let i = ids.length - 1; i > 0; i--) size[parent[i]!]! += size[i]!;
+  const stretch = new Float64Array(ids.length).fill(1);
+  const weightOf = (i: number) => (loose[i] ? undefined : known.get(ids[i]!)!.weight);
+  children.forEach((own) => {
+    const strongest = Math.max(0, ...own.map((c) => weightOf(c) ?? 0));
+    for (const c of own) {
+      const w = weightOf(c);
+      if (w !== undefined && strongest > 0) stretch[c] = WEAK_LENGTH - (WEAK_LENGTH - STRONG_LENGTH) * Math.min(1, Math.max(0, w / strongest));
+    }
+  });
+  return { ids, parent: Int32Array.from(parent), loose: Uint8Array.from(loose), children, size, stretch };
+}
+
+/**
+ * Rings around the node that best balances the tree. Every branch gets its own slice of the circle,
+ * never so wide that a line could leave it. `turn` is the angle of the whole, in radians.
+ */
+function fan({ ids, children, size, parent }: Tree, box: { w: number; h: number }, turn: number) {
+  const n = ids.length;
+  let hub = 0;
+  for (let next: number | undefined = 0; next !== undefined;) {
+    hub = next;
+    next = children[hub]!.find((c) => size[c]! > n / 2);
+  }
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  const rings: { i: number; from: number; middle: number; width: number }[][] = [[{ i: hub, from: -1, middle: turn, width: 2 * Math.PI }]];
+  for (let ring = rings[0]!, d = 0; ring.length; d++) {
+    const next: typeof ring = [];
+    for (const { i, from, middle, width } of ring) {
+      const room = d ? Math.min(width, 2 * Math.acos(d / (d + 1))) : width;
+      // Seen from the hub, the way back to the root is a branch like any other.
+      const share = (j: number) => (j === parent[i] ? n - size[i]! : size[j]!) ** 0.8;
+      const around = [...children[i]!, ...(i ? [parent[i]!] : [])].filter((j) => j !== from);
+      const total = around.reduce((sum, j) => sum + share(j), 0);
+      let at = middle - room / 2;
+      for (const j of around) {
+        const part = (room * share(j)) / total;
+        next.push({ i: j, from: i, middle: at + part / 2, width: part });
+        at += part;
+      }
+    }
+    rings.push(next);
+    ring = next;
+  }
+  const outer = Math.max(1, rings.length - 2);
+  rings.forEach((ring, d) => {
+    for (const { i, middle } of ring) {
+      x[i] = (d / outer) * box.w * 0.48 * Math.cos(middle);
+      y[i] = (d / outer) * box.h * 0.48 * Math.sin(middle);
+    }
+  });
+  return { x, y };
+}
+
+/** Moves the nodes in place, around 0,0 and inside the box. `core` is the radius of the root: its lines start at its edge. */
+function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number): void {
+  const n = ids.length;
+  /** Distance between neighbours if the nodes were spread evenly. */
+  const gap = Math.min(70, Math.sqrt((box.w * box.h) / n));
+  const reach2 = (REACH * gap) ** 2;
+  const near = gap * NEAR;
+  const depth = new Int32Array(n);
+  for (let i = 1; i < n; i++) depth[i] = depth[parent[i]!]! + 1;
+  const weight = Float64Array.from(depth, (d) => (d === 0 ? ROOM : d === 1 ? Math.sqrt(ROOM) : 1));
+  // Lines of different lengths need room between them: among many siblings or on a small view the contrast is smaller.
+  const stretch = Float64Array.from(full, (f, i) => (i ? 1 + (f - 1) * Math.min(1, SIBLINGS / children[parent[i]!]!.length) * Math.min(1, gap / ROOMY) : 1));
+  const length = Float64Array.from(size, (s, i) => gap * stretch[i]! * (SHORT * (1 + GROW * Math.sqrt(s)) + (depth[i] === 1 ? NEAR_ROOT : depth[i] === 2 ? NEAR_ROOT / 2 : 0)) + (depth[i] === 1 ? core : 0));
+  const fx = new Float64Array(n);
+  const fy = new Float64Array(n);
+  const guard = new Guard(parent, box);
+
+  for (let tick = 0; tick < TICKS; tick++) {
+    const most = gap * (0.03 + 0.7 * (1 - tick / TICKS));
+    const floor = gap * FLOOR * Math.min(1, tick / RAMP);
+    fx.fill(0);
+    fy.fill(0);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const dx = x[i]! - x[j]!;
+        const dy = y[i]! - y[j]!;
+        const d2 = dx * dx + dy * dy + 0.01;
+        if (d2 > reach2) continue;
+        let push = CHARGE * weight[i]! * weight[j]! * gap * gap * (1 / d2 - 1 / reach2);
+        const clear = i ? CLEAR : CLEAR + core;
+        if (d2 < clear * clear) push += clear / Math.sqrt(d2) - 1;
+        fx[i]! += dx * push; fy[i]! += dy * push;
+        fx[j]! -= dx * push; fy[j]! -= dy * push;
+      }
+    }
+    guard.reset();
+    for (let b = 1; b < n; b++) {
+      if (loose[b]) continue;
+      const a = parent[b]!;
+      const ax = x[a]!;
+      const ay = y[a]!;
+      const dx = x[b]! - ax;
+      const dy = y[b]! - ay;
+      const len2 = dx * dx + dy * dy + 1e-12;
+      const d = Math.sqrt(len2);
+      // A strong line also holds harder, or the push around the root would undo its shorter length.
+      const pull = (PULL * Math.min(STIFF, stretch[b]! ** -2) * (d - length[b]!)) / d;
+      fx[b]! -= dx * pull; fy[b]! -= dy * pull;
+      fx[a]! += dx * pull; fy[a]! += dy * pull;
+      const g = parent[a]!;
+      if (g >= 0 && !loose[a]) {
+        const hx = x[b]! - x[g]!;
+        const hy = y[b]! - y[g]!;
+        const h = Math.hypot(hx, hy) + 1e-9;
+        const want = STRAIGHT * (length[a]! + length[b]!);
+        if (h < want) {
+          const push = (BEND * (want - h)) / h;
+          fx[b]! += hx * push; fy[b]! += hy * push;
+          fx[g]! -= hx * push; fy[g]! -= hy * push;
+        }
+      }
+      const seen = Math.max(near, 2.5 * most);
+      const seen2 = seen * seen;
+      for (let v = 0; v < n; v++) {
+        if (v === a || v === b) continue;
+        const px = x[v]! - ax;
+        const py = y[v]! - ay;
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
+        const ox = px - t * dx;
+        const oy = py - t * dy;
+        const o2 = ox * ox + oy * oy;
+        if (o2 > seen2) continue;
+        const o = Math.sqrt(o2) + 1e-9;
+        guard.add(v, b, Math.max(0, o - floor), ox / o, oy / o);
+        if (o < near && t > 0 && t < 1) {
+          const push = (EDGE * (near - o)) / o;
+          fx[v]! += ox * push; fy[v]! += oy * push;
+          fx[a]! -= ox * push * (1 - t); fy[a]! -= oy * push * (1 - t);
+          fx[b]! -= ox * push * t; fy[b]! -= oy * push * t;
+        }
+      }
+    }
+    fx[0]! -= x[0]! * CENTRE;
+    fy[0]! -= y[0]! * CENTRE;
+    for (let i = 0; i < n; i++) {
+      const wx = box.w / 2 - Math.abs(x[i]!);
+      const wy = box.h / 2 - Math.abs(y[i]!);
+      if (wx < gap / 2) fx[i]! -= Math.sign(x[i]!) * WALL * (gap / 2 - wx);
+      if (wy < gap / 2) fy[i]! -= Math.sign(y[i]!) * WALL * (gap / 2 - wy);
+      const step = Math.min(1, most / (Math.hypot(fx[i]!, fy[i]!) + 1e-9));
+      fx[i]! *= step;
+      fy[i]! *= step;
+    }
+    guard.move(x, y, fx, fy);
+  }
+}
+
+/** Carries out the steps of all nodes at once, cut down so that no node gets across a line or out of the box. */
+class Guard {
+  // Node-line pairs that are close together: the node, the line's child end, the free distance and its direction.
+  private count = 0;
+  private readonly node: Int32Array;
+  private readonly line: Int32Array;
+  private readonly free: Float64Array;
+  private readonly ux: Float64Array;
+  private readonly uy: Float64Array;
+  private readonly scale: Float64Array;
+  private readonly parent: Int32Array;
+  private readonly box: { w: number; h: number };
+
+  constructor(parent: Int32Array, box: { w: number; h: number }) {
+    this.parent = parent;
+    this.box = box;
+    const n = parent.length;
+    this.node = new Int32Array(n * n);
+    this.line = new Int32Array(n * n);
+    this.free = new Float64Array(n * n);
+    this.ux = new Float64Array(n * n);
+    this.uy = new Float64Array(n * n);
+    this.scale = new Float64Array(n);
+  }
+
+  reset(): void { this.count = 0; }
+
+  /** The node and the line may come closer by `free` together. The direction leads from the line to the node. */
+  add(node: number, line: number, free: number, ux: number, uy: number): void {
+    const k = this.count++;
+    this.node[k] = node;
+    this.line[k] = line;
+    this.free[k] = free * 0.4;
+    this.ux[k] = ux;
+    this.uy[k] = uy;
+  }
+
+  /** Bends each step away from the lines and walls it would hit, then shortens what still goes too far. */
+  move(x: Float64Array, y: Float64Array, fx: Float64Array, fy: Float64Array): void {
+    const { count, node, line, free, ux, uy, scale, parent, box } = this;
+    const n = parent.length;
+    const hold = (i: number, dirX: number, dirY: number, room: number, last: boolean) => {
+      const go = fx[i]! * dirX + fy[i]! * dirY;
+      if (go <= room) return;
+      if (last) scale[i] = Math.min(scale[i]!, room / go);
+      else { fx[i]! -= dirX * (go - room); fy[i]! -= dirY * (go - room); }
+    };
+    scale.fill(1);
+    for (const last of [false, true]) {
+      for (let k = 0; k < count; k++) {
+        const b = line[k]!;
+        hold(node[k]!, -ux[k]!, -uy[k]!, free[k]!, last);
+        hold(b, ux[k]!, uy[k]!, free[k]!, last);
+        hold(parent[b]!, ux[k]!, uy[k]!, free[k]!, last);
+      }
+      for (let i = 0; i < n; i++) {
+        const sx = Math.sign(fx[i]!);
+        const sy = Math.sign(fy[i]!);
+        hold(i, sx, 0, (box.w / 2 - x[i]! * sx) / 2, last);
+        hold(i, 0, sy, (box.h / 2 - y[i]! * sy) / 2, last);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      x[i]! += fx[i]! * scale[i]!;
+      y[i]! += fy[i]! * scale[i]!;
+    }
+  }
+}
+
+/**
+ * Frees every drawn box of lines and other boxes: by small shifts, or else by hanging a leaf or twig elsewhere around its parent.
+ * Returns the number of nodes that are still too close to something.
+ */
+function clear(
+  tree: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, halfW: number[], halfH: number[], named: boolean[],
+): number {
+  const { ids, parent, loose, children, size } = tree;
+  const n = ids.length;
+  const guard = new Guard(parent, box);
+  const fx = new Float64Array(n);
+  const fy = new Float64Array(n);
+  let yielding = false;
+  const stuck = new Set<number>();
+  for (let round = 0; round < ROUNDS; round++) {
+    for (let tick = 0; tick < CLEAR_TICKS; tick++) {
+      stuck.clear();
+      const naming = !round && tick < NAME_TICKS;
+      let close = false;
+      fx.fill(0);
+      fy.fill(0);
+      guard.reset();
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const dx = x[i]! - x[j]!;
+          const dy = y[i]! - y[j]!;
+          const space = naming && named[i] && named[j] ? NAME_SPACE : SPACE;
+          const px = halfW[i]! + halfW[j]! + space - Math.abs(dx);
+          const py = halfH[i]! + halfH[j]! + space - Math.abs(dy);
+          if (px <= 0 || py <= 0) continue;
+          if (space > SPACE) close = true;
+          if (px > space - SPACE + SLACK && py > space - SPACE + SLACK) stuck.add(i).add(j);
+          const goX = px < py ? (Math.sign(dx) || 1) * px / 2 : 0;
+          const goY = px < py ? 0 : (Math.sign(dy) || 1) * py / 2;
+          fx[i]! += goX; fy[i]! += goY;
+          fx[j]! -= goX; fy[j]! -= goY;
+        }
+      }
+      for (let b = 1; b < n; b++) {
+        if (loose[b]) continue;
+        const a = parent[b]!;
+        const ax = x[a]!;
+        const ay = y[a]!;
+        const dx = x[b]! - ax;
+        const dy = y[b]! - ay;
+        const len2 = dx * dx + dy * dy + 1e-12;
+        for (let v = 0; v < n; v++) {
+          if (v === a || v === b) continue;
+          const reach = halfW[v]! + halfH[v]! + SPACE + 3 * CLEAR_STEP;
+          const px = x[v]! - ax;
+          const py = y[v]! - ay;
+          const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
+          const ox = px - t * dx;
+          const oy = py - t * dy;
+          const o2 = ox * ox + oy * oy;
+          if (o2 > reach * reach) continue;
+          const o = Math.sqrt(o2) + 1e-9;
+          let keep = 0;
+          if (t > 0 && t < 1) {
+            keep = (halfW[v]! * Math.abs(ox) + halfH[v]! * Math.abs(oy)) / o + SPACE;
+            if (o < keep - SLACK) stuck.add(v).add(b);
+            if (o < keep) {
+              const go = (keep - o) / o / 2;
+              fx[v]! += ox * go; fy[v]! += oy * go;
+              fx[a]! -= ox * go * (1 - t); fy[a]! -= oy * go * (1 - t);
+              fx[b]! -= ox * go * t; fy[b]! -= oy * go * t;
+            }
+          }
+          guard.add(v, b, Math.max(0, o - (yielding && !children[v]!.length && !named[v] ? 0 : keep)), ox / o, oy / o);
+        }
+      }
+      if (!stuck.size && !close) return 0;
+      for (let i = 0; i < n; i++) {
+        // Leaves go along with their parent, or they would hold it back.
+        if (i && !loose[i] && !children[i]!.length) { fx[i]! += fx[parent[i]!]!; fy[i]! += fy[parent[i]!]!; }
+        const step = Math.min(1, CLEAR_STEP / (Math.hypot(fx[i]!, fy[i]!) + 1e-9));
+        fx[i]! *= step;
+        fy[i]! *= step;
+      }
+      guard.move(x, y, fx, fy);
+    }
+    if (stuck.size > HOPELESS * n) break;
+    let moved = false;
+    for (const most of [1, TWIG]) {
+      if (moved) break;
+      for (const i of stuck) if (i && !loose[i] && size[i]! <= most) moved = rehang(i) || moved;
+    }
+    // Otherwise the leaves in the way have to give in; the next round finds them a place again.
+    yielding = !moved;
+  }
+  return stuck.size;
+
+  /** Moves a leaf or twig to the closest place around its parent where it is in nobody's way, if there is one. */
+  function rehang(top: number): boolean {
+    const a = parent[top]!;
+    const twig = [top];
+    for (const i of twig) twig.push(...children[i]!);
+    const length = Math.hypot(x[top]! - x[a]!, y[top]! - y[a]!);
+    const moves: { x: number; y: number }[] = [];
+    for (const stretch of [1, 0.75, 1.3, 0.55, 1.7, 2.2, 3, 4]) {
+      for (let k = 0; k < 48; k++) {
+        moves.push({
+          x: x[a]! + length * stretch * Math.cos((k * Math.PI) / 24) - x[top]!,
+          y: y[a]! + length * stretch * Math.sin((k * Math.PI) / 24) - y[top]!,
+        });
+      }
+    }
+    moves.sort((p, q) => p.x ** 2 + p.y ** 2 - q.x ** 2 - q.y ** 2);
+    const fits = (space: number) => moves.find((m) => twig.every((i) => isFree(i, twig, m, space)));
+    const move = fits(SPACE) ?? fits(SPACE - SLACK);
+    if (!move) return false;
+    for (const i of twig) { x[i]! += move.x; y[i]! += move.y; }
+    return true;
+  }
+
+  /** Whether node `i` of the twig and the line to it would be clear of everything after the move. */
+  function isFree(i: number, twig: readonly number[], move: Point, space: number): boolean {
+    const px = x[i]! + move.x;
+    const py = y[i]! + move.y;
+    if (Math.abs(px) > box.w / 2 || Math.abs(py) > box.h / 2) return false;
+    const a = parent[i]!;
+    const along = i === twig[0] ? 0 : 1;
+    const ax = x[a]! + along * move.x;
+    const ay = y[a]! + along * move.y;
+    for (let v = 0; v < n; v++) {
+      if (v === i) continue;
+      if (twig.includes(v)) {
+        if (!along && hits(ax, ay, px, py, x[v]! + move.x, y[v]! + move.y, halfW[v]! + space, halfH[v]! + space)) return false;
+        continue;
+      }
+      if (Math.abs(px - x[v]!) < halfW[i]! + halfW[v]! + space && Math.abs(py - y[v]!) < halfH[i]! + halfH[v]! + space) return false;
+      if (v !== a && hits(ax, ay, px, py, x[v]!, y[v]!, halfW[v]! + space, halfH[v]! + space)) return false;
+      const b = parent[v]!;
+      if (b < 0 || loose[v]) continue;
+      if (hits(x[b]!, y[b]!, x[v]!, y[v]!, px, py, halfW[i]! + space, halfH[i]! + space)) return false;
+      if (v !== a && b !== a && crosses(ax, ay, px, py, x[b]!, y[b]!, x[v]!, y[v]!)) return false;
+    }
+    return true;
+  }
+}
+
+function countCrossings({ ids, parent, loose }: Tree, x: Float64Array, y: Float64Array): number {
+  let count = 0;
+  for (let i = 1; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const a = parent[i]!;
+      const b = parent[j]!;
+      if (loose[i] || loose[j] || a === b || a === j || b === i) continue;
+      if (crosses(x[a]!, y[a]!, x[i]!, y[i]!, x[b]!, y[b]!, x[j]!, y[j]!)) count++;
+    }
+  }
+  return count;
+}
+
+/** Whether the line from a to b runs through a box around c. */
+function hits(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, halfW: number, halfH: number): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  // Apart along one of the three directions in which two such shapes can be apart.
+  return !(Math.max(ax, bx) < cx - halfW || Math.min(ax, bx) > cx + halfW || Math.max(ay, by) < cy - halfH || Math.min(ay, by) > cy + halfH
+    || Math.abs((cx - ax) * dy - (cy - ay) * dx) > halfW * Math.abs(dy) + halfH * Math.abs(dx));
+}
+
+function crosses(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): boolean {
+  const side = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) => (qx - px) * (ry - py) - (qy - py) * (rx - px) > 0;
+  return side(ax, ay, bx, by, cx, cy) !== side(ax, ay, bx, by, dx, dy) && side(cx, cy, dx, dy, ax, ay) !== side(cx, cy, dx, dy, bx, by);
+}
+
+export interface LabelRequest extends Size {
+  /** Node the label belongs to. Requests are in order of importance. */
+  id: string;
+}
+/** An obstacle box around a node, centred on it. */
+export type NodeSize = (id: string) => Size;
+
+/** Distances between a node and its label that are tried, in px. */
+const LABEL_GAPS = [3, 7, 12, 18, 26, 40, 60];
+/** Further away than this, a name no longer seems to belong to its node. */
+const NEARBY = 20;
+/** A label must not cover another label or a labelled node, whatever else that costs. */
+const FORBIDDEN = 1e5;
+/** Next, it must not be closer to another labelled or large node than to its own. */
+const MISLEADING = 2000;
+/** Height from which a node counts as large, in px. */
+const RIVAL = 14;
+
+/**
+ * Centre of each label, beside its node, clear of other labels, of nodes, and of the edges of `view`,
+ * and with as few `links` (pairs of ids) behind it as possible.
+ * A label without a clear place, or that would seem to belong to another node, is left out.
+ *
+ * Every label takes the cheapest of about 250 places around its node, and moves again as the others move.
+ * Covering another label costs more from round to round, so that they make way for each other.
+ */
+export function placeLabels(
+  labels: readonly LabelRequest[], positions: ReadonlyMap<string, Point>, sizeOf: NodeSize, view: Size,
+  links: readonly (readonly [string, string])[] = [],
+): Map<string, Point> {
+  const labelled = new Set(labels.map((l) => l.id));
+  const obstacles = [...positions].map(([id, { x, y }]) => ({ id, x, y, ...sizeOf(id), labelled: labelled.has(id) }));
+  const lines = links.flatMap(([a, b]) => (positions.has(a) && positions.has(b) ? [{ a, b, from: positions.get(a)!, to: positions.get(b)! }] : []));
+  const known = labels.filter((l) => positions.has(l.id));
+  const options = known.map((label) => spotsAround(label, positions.get(label.id)!, sizeOf(label.id), view)
+    .map((spot) => ({ ...spot, cost: spot.cost + costOfCovering(spot, label.id, obstacles) + costOfLines(spot, label.id, lines) }))
+    .sort((a, b) => a.cost - b.cost));
+
+  const chosen: (Spot | undefined)[] = known.map(() => undefined);
+  const left = new Set(known.keys());
+  const isBad = (i: number) => costOf(chosen[i]!, i, chosen, FORBIDDEN) >= MISLEADING;
+  negotiate(options, chosen, left);
+  while (true) {
+    negotiate(options, chosen, left);
+    const bad = [...left].filter(isBad);
+    if (!bad.length) break;
+    // One less may be enough for the others.
+    left.delete(bad.at(-1)!);
+    chosen[bad.at(-1)!] = undefined;
+  }
+  return new Map([...left].map((i) => [known[i]!.id, { x: chosen[i]!.x, y: chosen[i]!.y }]));
+}
+
+/** Cost of a place for label `i`, given where the others are. */
+function costOf(spot: Spot, i: number, chosen: readonly (Spot | undefined)[], price: number): number {
+  let cost = spot.cost;
+  chosen.forEach((other, j) => {
+    if (other && j !== i) cost += clash(spot, other, 3, price);
+  });
+  return cost;
+}
+
+/** Lets the labels in `left` take turns moving to the cheapest place. `options` are sorted by cost. */
+function negotiate(options: readonly Spot[][], chosen: (Spot | undefined)[], left: ReadonlySet<number>): void {
+  for (let round = 0, changed = true, price = 30; round < 24 && (changed || price < FORBIDDEN); round++, price *= 2) {
+    changed = false;
+    for (const i of left) {
+      let best = options[i]![0]!;
+      let least = Infinity;
+      for (const spot of options[i]!) {
+        if (spot.cost >= least) break;
+        const cost = costOf(spot, i, chosen, Math.min(price, FORBIDDEN));
+        if (cost < least) [best, least] = [spot, cost];
+      }
+      if (best !== chosen[i]) changed = true;
+      chosen[i] = best;
+    }
+  }
+}
+
+type Box = Point & Size;
+interface Spot extends Box { cost: number }
+
+function spotsAround({ width, height }: LabelRequest, node: Point, size: Size, view: Size): Spot[] {
+  const spots: Spot[] = [];
+  const add = (x: number, y: number, cost: number) => {
+    // Near an edge the label slides along its node instead of leaving the view.
+    const spot = { x: into(x, width + 2 * LABEL_INSET, view.width), y: into(y, height + 2 * LABEL_INSET, view.height), width, height, cost };
+    const moved = Math.abs(spot.x - x) + Math.abs(spot.y - y);
+    spot.cost += moved * 0.05 + (overlapArea(spot, { ...node, ...size }) > 0 ? 2 * FORBIDDEN : 0);
+    spots.push(spot);
+  };
+  for (const gap of LABEL_GAPS) {
+    const far = gap + gap ** 2 / 40 + (gap > NEARBY ? MISLEADING : 0);
+    const dx = size.width / 2 + gap + width / 2;
+    const dy = size.height / 2 + gap + height / 2;
+    for (const side of [1, -1]) {
+      for (const shift of [0, 0.35, -0.35, 0.7, -0.7, 1, -1]) add(node.x + (shift * width) / 2, node.y - side * dy, far + Math.abs(shift));
+      for (const shift of [0, 0.5, -0.5, 1, -1, 1.5, -1.5]) add(node.x + side * dx, node.y + (shift * height) / 2, far + 0.5 + Math.abs(shift));
+    }
+  }
+  return spots;
+}
+
+const into = (at: number, length: number, total: number) =>
+  length >= total ? total / 2 : Math.min(total - length / 2, Math.max(length / 2, at));
+
+function costOfCovering(spot: Spot, own: string, obstacles: readonly (Box & { id: string; labelled: boolean })[]): number {
+  let cost = 0;
+  const owner = obstacles.find((o) => o.id === own)!;
+  const reach = distance(spot, owner) + 6;
+  for (const other of obstacles) {
+    if (other === owner || Math.abs(spot.x - other.x) > reach + (spot.width + other.width) / 2
+      || Math.abs(spot.y - other.y) > reach + (spot.height + other.height) / 2) continue;
+    if (other.labelled) cost += clash(spot, other, 2, FORBIDDEN);
+    // A name must be closest to its own node, or it reads as the name of the other one.
+    if ((other.labelled || other.height >= RIVAL) && distance(spot, other) < reach) cost += MISLEADING;
+    const area = overlapArea(spot, other);
+    if (area > 0) cost += 25 + area * 0.3;
+    // Close to someone else's node it is unclear whose name this is, and that node's lines run here too.
+    else cost += Math.max(0, reach - distance(spot, other)) * (other.labelled ? 1 : 0.35);
+  }
+  return cost;
+}
+
+function costOfLines(spot: Spot, own: string, lines: readonly { a: string; b: string; from: Point; to: Point }[]): number {
+  let cost = 0;
+  for (const { a, b, from, to } of lines) {
+    if (hits(from.x, from.y, to.x, to.y, spot.x, spot.y, spot.width / 2, spot.height / 2)) cost += a === own || b === own ? 4 : 8;
+  }
+  return cost;
+}
+
+/** Cost of two boxes that must not touch (`price`) and should keep `margin` between them. */
+function clash(a: Box, b: Box, margin: number, price: number): number {
+  const area = overlapArea(a, b);
+  if (area > 0) return price + (area * price) / 1e4;
+  return distance(a, b) < margin ? 15 : 0;
+}
+
+function overlapArea(a: Box, b: Box): number {
+  const w = (a.width + b.width) / 2 - Math.abs(a.x - b.x);
+  const h = (a.height + b.height) / 2 - Math.abs(a.y - b.y);
+  return w > 0 && h > 0 ? Math.min(w, a.width, b.width) * Math.min(h, a.height, b.height) : 0;
+}
+
+/** Free space between two boxes; 0 when they touch. */
+function distance(a: Box, b: Box): number {
+  return Math.hypot(
+    Math.max(0, Math.abs(a.x - b.x) - (a.width + b.width) / 2),
+    Math.max(0, Math.abs(a.y - b.y) - (a.height + b.height) / 2),
+  );
+}
