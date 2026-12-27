@@ -3,6 +3,7 @@ import { ID_PATTERN } from '../api/types';
 import { DEFAULT_SETTINGS, GENRES, MAX_FEEDBACK, MAX_HISTORY, SETTING_RANGES, type Feedback, type Move, type Settings } from '../core/types';
 import artistIds from '../data/artist-ids.json';
 import { cleanLink, type Link } from './listens';
+import { POOL_KEY } from './pool-store';
 import { cleanProfile, isRecord, type Profile } from './profile';
 import { RECAP_KEY } from './recap-store';
 
@@ -131,7 +132,14 @@ export function load(source: StorageSource, ids: Readonly<Record<string, string>
 /** Returns false when the browser refused to save. From here on the older entries are no longer needed. */
 export function save(source: StorageSource, { profile, history, settings, feedback = { removed: [], moves: [] }, link = null }: Saved): boolean {
   try {
-    source().setItem(STORAGE_KEY, JSON.stringify({ version: VERSION, profile, history, settings, feedback, ...(link ? { link } : {}) }));
+    const text = JSON.stringify({ version: VERSION, profile, history, settings, feedback, ...(link ? { link } : {}) });
+    try {
+      source().setItem(STORAGE_KEY, text);
+    } catch {
+      // Full: the stored pool only saves a question to the server, this is what the person made.
+      source().removeItem(POOL_KEY);
+      source().setItem(STORAGE_KEY, text);
+    }
     for (const key of LEGACY_KEYS) source().removeItem(key);
     return true;
   } catch {
@@ -142,7 +150,7 @@ export function save(source: StorageSource, { profile, history, settings, feedba
 /** Removes everything. Returns false when the browser refused. */
 export function erase(source: StorageSource): boolean {
   try {
-    for (const key of [STORAGE_KEY, ...LEGACY_KEYS, RECAP_KEY]) source().removeItem(key);
+    for (const key of [STORAGE_KEY, ...LEGACY_KEYS, RECAP_KEY, POOL_KEY]) source().removeItem(key);
     return true;
   } catch {
     return false;

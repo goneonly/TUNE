@@ -20,6 +20,7 @@ vi.mock('../src/core/index', async (importOriginal) => ({
 /** From the specification, on purpose not imported from the app. */
 const QUIET = 500;
 const UNDO = 5000;
+const UNDO_MAX = 30_000;
 const CAP = 100;
 
 const rejections: unknown[] = [];
@@ -28,10 +29,13 @@ const onRejection = (reason: unknown) => { rejections.push(reason); };
 /** An app that is thrown away must not go on listening to the window: it would answer the events of the next one. */
 const listeners: [string, EventListenerOrEventListenerObject, unknown][] = [];
 const realAdd = window.addEventListener.bind(window);
-const dropApp = () => {
+const leavePage = () => {
   for (const [type, listener, options] of listeners.splice(0)) window.removeEventListener(type, listener, options as AddEventListenerOptions);
   vi.clearAllTimers();
   document.body.innerHTML = '';
+};
+const dropApp = () => {
+  leavePage();
   localStorage.clear();
 };
 
@@ -62,7 +66,7 @@ const basis = () => vi.mocked(lastRecommender().recommend).mock.lastCall![1];
 const liveCalls = (api: FakeApi) => api.open('pool').filter((c) => !c.signal.aborted);
 const bodyOf = (call: { args: unknown[] }) => call.args[0] as PoolRequest;
 const removedNow = () => (stored() as unknown as { feedback?: { removed: string[] } }).feedback?.removed ?? [];
-const menu = (item: string) => { $('.avatar').click(); byText(item).click(); };
+const menu = (item: string) => { $('.avatar').click(); byText(item).click(); if (item === '기록 지우기') byText(item)?.click(); };
 const removeRow = (id: string) => $(`.rec-row[data-id="${id}"]`).closest('li')!.querySelector<HTMLElement>('[data-tool="remove"], .rec-tools > button:last-child')!.click();
 const fire = () => window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
 const brief = (id: string): SongBrief => ({ id, title: `새 노래 ${id.slice(-2)}`, artist: '새 가수' });
@@ -73,7 +77,7 @@ const pick = async (id: string, api: FakeApi) => {
   input.value = brief(id).title;
   input.dispatchEvent(new Event('input'));
   await wait(100);
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  $('.search-heard').click();
   await flush();
 };
 const held = async (history: string[] = [], reduced = true) => {
@@ -99,43 +103,156 @@ const expectRest = async (api: FakeApi) => {
 // ---- The model -------------------------------------------------------------------
 
 const add = (list: string[], id: string) => (list.at(-1) === id ? list : [...list, id].slice(-CAP));
+/** One listen. Two listens to the same song are two of these. */
+interface One { id: string; wasRemoved: boolean }
+const ids = (list: One[]) => list.reduce<string[]>((all, { id }) => add(all, id), []);
+const single = (list: One[]) => list.filter((one, i) => one.id !== list[i - 1]?.id);
+/** waits: null: five seconds from the start. Otherwise whether new recommendations are being looked for since: the five seconds come after them. */
+interface Undo { text: string; start: number; until: number; waits: boolean | null; valid: () => boolean; run: () => void }
+/** A pool with the state that it was shown for. */
+interface Shown { key: string; songs: Set<string>; missing: string[]; asked: string[] }
 
 class Model {
-  settled: string[];
-  waiting: { id: string; wasRemoved: boolean }[] = [];
+  settled: One[];
+  waiting: One[] = [];
   removed: string[] = [];
-  /** Songs of the pool that was applied last. */
-  pool = new Set<string>(IDS);
+  /** The pool that was applied last; the ones before, the latest last; and the one a reload would find. */
+  shown: Shown;
+  before: Shown[] = [];
+  stored: Shown | null = null;
   now = 0;
   due: number | null = null;
   live = false;
   owed = false;
   requests = 1;
   retry: string[] | null = null;
-  undo: { until: number; run: () => void } | null = null;
+  undos: Undo[] = [];
   /** The recommendations on the screen. A press alone does not change them; an answer, an adjustment or a slider does. */
   red: string[] = [];
-  constructor(history: string[]) { this.settled = history; this.draw(); }
-
-  get all(): string[] { return this.waiting.reduce((list, { id }) => add(list, id), this.settled); }
-  draw(): void {
-    this.red = [...this.pool].filter((id) => !this.settled.includes(id) && !this.removed.includes(id)).slice(0, 5);
+  constructor(history: string[]) {
+    this.settled = history.map((id) => ({ id, wasRemoved: false }));
+    this.shown = { key: this.key, songs: new Set(IDS), missing: [], asked: [] };
+    this.before = [this.shown];
+    this.draw();
+    this.store();
   }
-  note(id: string): boolean {
-    if (this.all.at(-1) === id || this.waiting.some((w) => w.id === id)) return false;
-    this.waiting.push({ id, wasRemoved: this.removed.includes(id) });
-    this.removed = this.removed.filter((r) => r !== id);
+
+  get all(): string[] { return ids([...this.settled, ...this.waiting]); }
+  get pool(): Set<string> { return this.shown.songs; }
+  get key(): string { return JSON.stringify(this.all); }
+  /** It is about this history, has the songs that were brought back, and names those that are out. */
+  suits({ key, songs, asked }: Shown): boolean {
+    return key === this.key && asked.every((id) => this.removed.includes(id) || songs.has(id)) && this.removed.every((id) => asked.includes(id) || songs.has(id));
+  }
+  apply(shown: Shown): string[] {
+    this.shown = shown;
+    this.before = [...this.before.filter((s) => s.key !== shown.key), shown].slice(-8);
+    return this.finish((id) => shown.missing.includes(id));
+  }
+  /** Goes back to the pool that this state had before. */
+  back(): boolean {
+    const known = [...this.before, ...(this.stored ? [this.stored] : [])].find((s) => this.suits(s));
+    if (known) this.apply(known);
+    return known !== undefined;
+  }
+  /** After every step: what the browser keeps, and how long the offers last. */
+  store(): void {
+    if (!this.waiting.length && this.suits(this.shown)) this.stored = this.shown;
+    else if (this.stored?.key !== this.key) this.stored = null;
+    for (const u of this.undos) {
+      if (u.waits === null || (!this.owed && !u.waits)) continue;
+      u.until = this.owed ? u.start + UNDO_MAX : Math.min(u.start + UNDO_MAX, this.now + UNDO);
+      u.waits = this.owed;
+    }
+  }
+  /** The page is loaded again. True when the server has to be asked. */
+  reload(): boolean {
+    this.settled = this.all.map((id) => ({ id, wasRemoved: false }));
+    this.waiting = [];
+    this.undos = [];
+    this.retry = null;
+    this.due = null;
+    this.live = this.owed = false;
+    this.before = [];
+    if (this.back()) return false;
+    this.requests++;
     return true;
   }
+  /** What 되돌리기 takes back now: the newest thing that still can be. */
+  get undo(): Undo | null { return this.undos.filter((u) => u.until > this.now && u.valid()).at(-1) ?? null; }
+  offer(text: string, run: () => void, valid = () => true, waits: boolean | null = null): void {
+    this.undos.push({ text, run, valid, waits, start: this.now, until: this.now + UNDO });
+  }
+  useUndo(): void {
+    const top = this.undo!;
+    this.undos = this.undos.filter((u) => u !== top);
+    top.run();
+  }
+  draw(): void {
+    const heard = ids(this.settled);
+    this.red = [...this.pool].filter((id) => !heard.includes(id) && !this.removed.includes(id)).slice(0, 5);
+  }
+  note(id: string): One | null {
+    if (this.all.at(-1) === id || this.waiting.some((w) => w.id === id)) return null;
+    const one = { id, wasRemoved: this.removed.includes(id) };
+    this.waiting.push(one);
+    this.removed = this.removed.filter((r) => r !== id);
+    return one;
+  }
   listen(id: string): void {
-    if (!this.note(id)) return;
+    const one = this.note(id);
+    if (!one) return;
     this.live = false;
     this.owed = true;
     this.retry = null;
     this.due = this.now + QUIET;
+    this.offer('기록했어요', () => {
+      if (one.wasRemoved) this.removed.push(id);
+      this.put([...this.settled, ...this.waiting].filter((o) => o !== one));
+      this.changed();
+    }, () => [...this.settled, ...this.waiting].includes(one), false);
+  }
+  /** The listens in this order; those that wait, and all behind them, go on waiting. */
+  put(list: One[], waits = new Set(this.waiting)): void {
+    const kept = single(list);
+    const from = kept.findIndex((one) => waits.has(one));
+    this.settled = from < 0 ? kept : kept.slice(0, from);
+    this.waiting = from < 0 ? [] : kept.slice(from);
+  }
+  /** Listens went or came back: nothing is asked when this state was shown before. */
+  changed(): void {
+    this.live = false;
+    this.retry = null;
+    this.due = null;
+    if (this.back()) return;
+    this.draw();
+    this.owed = true;
+    this.due = this.now + QUIET;
+  }
+  /** Puts back what is in `old` and was not in `rest`; what came since stands behind it. */
+  putBack(old: One[], oldWaiting: One[], rest: One[]): void {
+    const now = [...this.settled, ...this.waiting];
+    const waits = new Set([...this.waiting, ...oldWaiting.filter((one) => !now.includes(one))]);
+    this.put([...old.filter((one) => now.includes(one) || !rest.includes(one)), ...now.filter((one) => !old.includes(one))], waits);
+  }
+  takeOut(id: string): void {
+    const [old, oldWaiting] = [[...this.settled, ...this.waiting], this.waiting];
+    const again = old.some((one) => one.id === id && one.wasRemoved);
+    this.put(single(old).slice(-CAP).filter((one) => one.id !== id));
+    const rest = [...this.settled, ...this.waiting];
+    if (again) this.removed.push(id);
+    this.offer('뺐어요', () => {
+      this.putBack(old, oldWaiting, rest);
+      if (again) this.removed = this.removed.filter((r) => r !== id);
+      this.changed();
+    }, undefined, false);
+    this.changed();
   }
   ask(): void {
     this.due = null;
+    this.live = false;
+    this.retry = null;
+    if (this.back()) return;
     this.live = true;
     this.owed = true;
     this.retry = null;
@@ -143,7 +260,7 @@ class Model {
   }
   finish(gone: (id: string) => boolean): string[] {
     const out = this.waiting.filter((w) => gone(w.id));
-    this.settled = this.waiting.filter((w) => !gone(w.id)).reduce((list, { id }) => add(list, id), this.settled);
+    this.settled = single([...this.settled, ...this.waiting.filter((w) => !gone(w.id))]);
     for (const { id, wasRemoved } of out) if (wasRemoved && !this.removed.includes(id)) this.removed.push(id);
     this.waiting = [];
     this.live = this.owed = false;
@@ -151,8 +268,7 @@ class Model {
     return [...new Set(out.map((w) => w.id))];
   }
   ok(pool: PoolResponse): void {
-    this.pool = new Set(pool.songs.map((s) => s.id));
-    this.finish((id) => pool.missing.includes(id));
+    this.apply({ key: this.key, songs: new Set(pool.songs.map((s) => s.id)), missing: pool.missing, asked: [...this.removed] });
   }
   fail(): void { this.retry = this.finish((id) => !this.pool.has(id)); }
   pressRetry(): void {
@@ -161,50 +277,52 @@ class Model {
   }
   remove(id: string): void {
     this.removed.push(id);
-    this.undo = { until: this.now + UNDO, run: () => { this.removed = this.removed.filter((r) => r !== id); this.draw(); } };
+    this.offer('추천에서 뺐어요', () => { this.removed = this.removed.filter((r) => r !== id); this.draw(); }, () => this.removed.includes(id));
     this.draw();
   }
   clear(): void {
-    const { settled, waiting, removed } = this;
+    const { removed, waiting } = this;
+    const old = [...this.settled, ...waiting];
     this.settled = [];
     this.waiting = [];
     this.removed = [];
     this.draw();
     this.ask();
-    this.undo = {
-      until: this.now + UNDO,
-      run: () => {
-        this.removed = [...removed, ...this.removed.filter((id) => !removed.includes(id))];
-        // What was still waiting then has never been answered for: it waits again, and so does all that came after it.
-        if (waiting.length) this.waiting = [...waiting, ...this.settled.map((id) => ({ id, wasRemoved: false })), ...this.waiting];
-        this.settled = waiting.length ? settled : this.settled.reduce(add, settled);
-        this.draw();
-        this.ask();
-      },
-    };
+    this.offer('지웠어요', () => {
+      this.removed = [...removed, ...this.removed.filter((id) => !removed.includes(id))];
+      // What was still waiting then has never been answered for: it waits again, and so does all that came after it.
+      this.putBack(old, waiting, []);
+      this.draw();
+      this.ask();
+    });
   }
-  /** Another tab saved this history. What waits here goes on waiting if it is still there, with everything after it. */
-  other(history: string[]): void {
-    const changed = JSON.stringify(history) !== JSON.stringify(this.all);
-    if (!changed) return this.draw();
-    const from = this.waiting.length ? this.all.length - this.waiting.length : history.length;
-    if (!history.length) { this.settled = []; this.waiting = []; }
-    else if (this.waiting.length) {
-      // Only listens added at the end are made up here, below the cap.
-      this.settled = history.slice(0, from);
-      this.waiting = history.slice(from).map((id) => this.waiting.find((w) => w.id === id) ?? { id, wasRemoved: false });
-    } else this.settled = history;
+  /** Another tab added a listen at the end, took the last one back or cleared all. */
+  other(kind: 'add' | 'back' | 'clear', id: string): void {
+    const now = [...this.settled, ...this.waiting];
+    const before = JSON.stringify(this.all);
+    if (kind === 'clear') this.put([]);
+    else if (kind === 'back') this.put(now.slice(0, -1));
+    else if (this.all.at(-1) !== id) this.put([...now, { id, wasRemoved: false }]);
     this.draw();
-    this.ask();
+    if (JSON.stringify(this.all) !== before) this.ask();
   }
   pass(ms: number): void {
-    this.now += ms;
-    if (this.undo && this.undo.until <= this.now) this.undo = null;
-    if (this.due !== null && this.due <= this.now) this.ask();
+    const end = this.now + ms;
+    // What is over is over: it does not come back when something else is looked for.
+    const expire = () => { this.undos = this.undos.filter((u) => u.until > this.now); };
+    if (this.due !== null && this.due <= end) {
+      this.now = this.due;
+      expire();
+      this.ask();
+      this.store();
+    }
+    this.now = end;
+    expire();
   }
 }
 
 function compare(api: FakeApi, m: Model, log: string[]): void {
+  m.store();
   const seen = {
     history: stored().history, removed: [...removedNow()].sort(), live: liveCalls(api).length, requests: api.of('pool').length,
     busy: busy(), marks: marks(), reds: [...reds()].sort(),
@@ -222,6 +340,7 @@ function compare(api: FakeApi, m: Model, log: string[]): void {
     expect(el.getAttribute('aria-label')!.includes('찾는 중'), log.join('\n')).toBe(waiting);
   }
   expect(byText('되돌리기') !== undefined, `undo\n${log.join('\n')}`).toBe(m.undo !== null);
+  if (m.undo) expect($('.notice span').textContent, log.join('\n')).toContain(m.undo.text);
   expect(byText('다시 시도') !== undefined, `retry\n${log.join('\n')}`).toBe(m.retry !== null);
 }
 
@@ -246,14 +365,24 @@ async function walk(seed: number, reduced: boolean): Promise<void> {
       const el = card(id);
       if (!el || el.getAttribute('aria-hidden') === 'true') continue;
       const red = el.dataset.look === 'rec' && m.red.includes(id);
-      log.push(`press ${id.slice(-2)} ${red ? 'red' : 'grey'}`);
+      const black = !red && ids(m.settled).includes(id);
+      log.push(`press ${id.slice(-2)} ${red ? 'red' : black ? 'black' : 'grey'}`);
       press(el);
-      if (red) {
+      if (red || black) {
         expect($('.details').hidden, log.join('\n')).toBe(false);
-        if (next(3) === 0) {
-          log.push('  이 곡 들었어요');
-          byText('이 곡 들었어요').click();
+        const times = m.all.filter((other) => other === id).length;
+        const shown = byText('기록에서 빼기') ? $('.song-heard .times').textContent : '';
+        expect(shown, log.join('\n')).toBe(times ? `들은 기록 ${times}번` : '');
+        const again = byText(red ? '이 곡 들었어요' : '들었어요');
+        const then = next(4);
+        if (then === 0 && again) {
+          log.push('  들었어요');
+          again.click();
           m.listen(id);
+        } else if (then < 3 && times) {
+          log.push('  기록에서 빼기');
+          byText('기록에서 빼기').click();
+          m.takeOut(id);
         }
       } else m.listen(id);
     } else if (roll < 46) {
@@ -261,7 +390,7 @@ async function walk(seed: number, reduced: boolean): Promise<void> {
       log.push(`search ${id.slice(-2)}`);
       await pick(id, api);
       m.pass(100);
-      if (!m.red.includes(id)) m.listen(id);
+      m.listen(id);
     } else if (roll < 62) {
       const ms = [1, 100, 250, 499, 500, 501, 1300, 5000][next(8)]!;
       log.push(`wait ${ms}`);
@@ -294,14 +423,12 @@ async function walk(seed: number, reduced: boolean): Promise<void> {
       log.push('late answer');
       if (next(2)) call.resolve({ ...poolFor(bodyOf(call), api.catalog), missing: bodyOf(call).history });
       else call.reject(offline);
-    } else if (roll < 86) {
+    } else if (roll < 88) {
       if (!m.undo) continue;
-      log.push('undo');
+      log.push(`undo ${m.undo.text}`);
       byText('되돌리기').click();
-      const { run } = m.undo;
-      m.undo = null;
-      run();
-    } else if (roll < 90) {
+      m.useUndo();
+    } else if (roll < 91) {
       if (!m.retry) continue;
       log.push('retry');
       byText('다시 시도').click();
@@ -318,6 +445,19 @@ async function walk(seed: number, reduced: boolean): Promise<void> {
       if (!$('.details').hidden) byText('추천 5곡').click();
       removeRow(id);
       m.remove(id);
+    } else if (roll < 96) {
+      const five = reds();
+      leavePage();
+      api.open('pool').forEach((c) => { c.done = true; });
+      const asks = m.reload();
+      log.push(`reload${asks ? ', asks' : ''}`);
+      await start(reduced, api);
+      if (asks) {
+        const pool = poolFor(bodyOf(liveCalls(api)[0]!), api.catalog);
+        liveCalls(api)[0]!.resolve(pool);
+        m.ok(pool);
+      } else expect(reds(), log.join('\n')).toEqual(five);
+      await flush();
     } else if (roll < 97) {
       log.push('slider');
       const slider = $<HTMLInputElement>('#setting-lambda');
@@ -332,14 +472,15 @@ async function walk(seed: number, reduced: boolean): Promise<void> {
     } else {
       if (m.all.length >= CAP - 1) continue;
       const id = IDS[next(IDS.length)]!;
-      const list = next(4) === 0 ? [] : add(m.all, id);
+      const kind = (['clear', 'back', 'add', 'add'] as const)[next(4)]!;
+      const list = kind === 'clear' ? [] : kind === 'back' ? m.all.slice(0, -1) : add(m.all, id);
       // A song that waits here cannot be added a second time by the made-up tab: which one waits would be a guess.
-      if (list.length && m.waiting.some((w) => w.id === id)) continue;
-      log.push(`other tab ${list.length ? `adds ${id.slice(-2)}` : 'clears'}`);
+      if (kind === 'add' && m.waiting.some((w) => w.id === id)) continue;
+      log.push(`other tab: ${kind} ${id.slice(-2)}`);
       const now = JSON.parse(localStorage.getItem(STORAGE_KEY)!);
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...now, history: list }));
       fire();
-      m.other(list);
+      m.other(kind, id);
     }
     await flush();
     compare(api, m, log);
@@ -386,7 +527,7 @@ describe('single cases', () => {
     expect(bodyOf(liveCalls(api)[0]!).history).toEqual([S.s07, S.s08]);
   });
 
-  it('the latest listen of a connected platform is the latest song too: pressing it does nothing', async () => {
+  it('the latest listen of a connected platform is the latest song too: pressing it records nothing', async () => {
     const link = { platform: 'listenbrainz', user: 'test-listener', listens: [{ id: S.s05, at: 1 }, { id: S.s09, at: 2 }], importedAt: 3, found: 2, missed: 0, scanned: 2, degraded: false };
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, profile: PROFILE, history: [], settings: {}, link }));
     const api = await start();
@@ -400,12 +541,13 @@ describe('single cases', () => {
 
   it('the names say what a press does also for the song that was the latest one before', async () => {
     const api = await held([S.s05]);
-    expect(card(S.s05).getAttribute('aria-label')).not.toContain('누르면');
+    expect(card(S.s05).getAttribute('aria-label')).toContain('방금 들은 곡. 누르면 노래 화면을 봅니다');
     press(card(S.s07));
-    // s05 is not the latest listen any more, and pressing it records it.
-    expect(card(S.s05).getAttribute('aria-label')).toContain('전에 들은 곡');
-    expect(card(S.s05).getAttribute('aria-label')).toContain('누르면 들은 곡으로 기록합니다');
+    // s05 is not the latest listen any more, and can be listened to again on its page.
+    expect(card(S.s05).getAttribute('aria-label')).toContain('전에 들은 곡. 누르면 노래 화면을 봅니다');
     press(card(S.s05));
+    expect(stored().history).toEqual([S.s05, S.s07]);
+    byText('들었어요').click();
     expect(stored().history).toEqual([S.s05, S.s07, S.s05]);
     await wait(QUIET);
     await answer(api, [S.s05, S.s07]);
@@ -450,6 +592,7 @@ describe('single cases', () => {
     const api = await held([S.s07, S.s05]);
     press(card(S.s08));
     press(card(S.s07));
+    byText('들었어요').click();
     expect(stored().history).toEqual([S.s07, S.s05, S.s08, S.s07]);
     save({ history: [S.s07, S.s05, S.s08] });
     fire();

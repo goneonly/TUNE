@@ -3,6 +3,7 @@ import { asksServices, isAbort, toApiError } from '../api/client';
 import type { Api, SearchMode, SearchResponse, SongBrief } from '../api/types';
 import { mergeEvidence, readIntent } from '../core/intent';
 import { h, setAttrs, syncRows } from './dom';
+import './search.css';
 import { artistLabel } from './text';
 import { tile } from './tile';
 
@@ -22,6 +23,11 @@ const FAILED_OFFLINE = '검색하지 못했어요. 서버가 실행 중인지 �
 const FAILED = '검색하지 못했어요. 잠시 뒤에 다시 시도해 주세요.';
 const SONGS_FAILED = '인기곡을 불러오지 못했어요.';
 const NO_SONGS = '이 가수의 노래를 찾지 못했어요.';
+export const SEARCH_TEXTS = {
+  heard: '들었어요',
+  /** Read with the field: the two buttons of a row are for the mouse and the finger only. */
+  how: '노래를 고르면 노래 화면이 열려요. 거기서 미리듣기와 들었어요를 쓸 수 있어요.',
+};
 
 export { asksServices };
 
@@ -44,20 +50,30 @@ const thumb = (row: Row) => {
   el.classList.add('search-tile');
   return el;
 };
+const briefOf = ({ id, title, artist, cover }: Row): SongBrief => ({ id, title, artist, ...(cover ? { cover } : {}) });
 const unique = <T extends { id: string }>(items: readonly T[]) => items.filter((item, i) => items.findIndex((o) => o.id === item.id) === i);
 
 export interface SearchOptions {
   api: Pick<Api, 'search' | 'artistSongs'>;
   /** Short note shown next to a result, such as "추천 중". */
   noteFor: (id: string) => string;
+  /** A song row was chosen: its page opens. Nothing is recorded. */
   onPick: (song: SongBrief) => void;
+  /** 들었어요 on a song row: it is recorded. */
+  onListen: (song: SongBrief) => void;
+  /** The ▶ of a song row (preview.ts); without it there are none. */
+  preview?: { button: () => HTMLButtonElement; assign: (button: HTMLButtonElement, song: SongBrief) => void };
 }
 
-/** Search field with a result list (ARIA combobox pattern: focus stays in the field). */
-export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLElement {
+/**
+ * Search field with a result list (ARIA combobox pattern: focus stays in the field).
+ * An option may hold no buttons, so ▶ and 들었어요 stand beside it in the row, out of the Tab order and hidden from screen readers:
+ * the page that the option opens has both.
+ */
+export function createSearch({ api, noteFor, onPick, onListen, preview }: SearchOptions): HTMLElement {
   const input = h('input', {
     type: 'text', class: 'search-input', placeholder: '노래 제목이나 가수 검색', 'aria-label': '노래 제목이나 가수 검색',
-    role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'search-list', 'aria-autocomplete': 'list',
+    role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'search-list', 'aria-autocomplete': 'list', 'aria-describedby': 'search-how',
     autocomplete: 'off', spellcheck: 'false',
   });
   const list = h('ul', { id: 'search-list', role: 'listbox', 'aria-label': '검색 결과' });
@@ -65,7 +81,8 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
   const more = h('p', { class: 'search-more' }, SEARCHING);
   const status = h('span', { class: 'sr-only', role: 'status' });
   const popup = h('div', { class: 'search-popup', hidden: true }, list, empty, more);
-  const el = h('div', { class: 'search', role: 'search' }, input, popup, status);
+  const how = h('span', { id: 'search-how', hidden: true }, SEARCH_TEXTS.how);
+  const el = h('div', { class: 'search', role: 'search' }, input, popup, status, how);
 
   let rows: Row[] = [];
   let activeKey: string | null = null;
@@ -94,10 +111,20 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
 
   function highlight(): void {
     const at = active();
-    [...list.children].forEach((row, i) => row.setAttribute('aria-selected', String(i === at)));
+    [...list.children].forEach((row, i) => {
+      row.firstElementChild!.setAttribute('aria-selected', String(i === at));
+      setAttrs(row, { 'data-active': i === at });
+    });
     const row = list.children[at];
-    setAttrs(input, { 'aria-activedescendant': row?.id ?? null });
+    setAttrs(input, { 'aria-activedescendant': row?.firstElementChild!.id ?? null });
     row?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function createRow(i: number): HTMLElement {
+    const play = preview?.button() ?? null;
+    play?.setAttribute('tabindex', '-1');
+    const heard = h('button', { type: 'button', class: 'search-heard', tabindex: -1 }, SEARCH_TEXTS.heard);
+    return h('li', { role: 'none' }, h('div', { id: `search-option-${i}`, role: 'option' }), h('span', { class: 'search-tools', 'aria-hidden': 'true' }, play, heard));
   }
 
   /** Draws `rows`. `message` is what to say when there are none. */
@@ -107,16 +134,19 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
       fresh = false;
     }
     if (active() < 0) activeKey = rows[0]?.key ?? null;
-    syncRows(list, rows, (i) => h('li', { id: `search-option-${i}`, role: 'option' }), (item, row) => {
-      const note = row.kind === 'song' ? noteFor(row.id) : '';
+    syncRows(list, rows, createRow, (item, row) => {
+      const [option, tools] = item.children as unknown as [HTMLElement, HTMLElement];
+      const isSong = row.kind === 'song';
+      const note = isSong ? noteFor(row.id) : '';
       item.dataset.kind = row.kind;
-      setAttrs(item, { 'aria-label': row.kind === 'artist' ? `${row.title}, 가수` : null });
-      item.replaceChildren(
-        row.kind === 'song' ? thumb(row) : h('span', { class: 'search-tile search-artist-mark', 'aria-hidden': 'true' }),
-        h('span', { class: 'search-title' }, row.title),
-        row.kind === 'artist' ? h('span', { class: 'search-kind' }, '가수') : h('span', { class: 'search-artist' }, row.artist),
-        note ? h('span', { class: 'search-note' }, note) : '',
-      );
+      setAttrs(option, { 'aria-label': isSong ? [row.title, row.artist, note].filter(Boolean).join(', ') : `${row.title}, 가수`, title: isSong ? `${row.title} — ${row.artist}` : null });
+      option.replaceChildren(...(isSong
+        ? [thumb(row), h('span', { class: 'search-names' }, h('span', { class: 'search-title' }, row.title),
+          h('span', { class: 'search-line' }, h('span', { class: 'search-artist' }, row.artist), note ? h('span', { class: 'search-note' }, note) : null))]
+        : [h('span', { class: 'search-tile search-artist-mark', 'aria-hidden': 'true' }), h('span', { class: 'search-title' }, row.title), h('span', { class: 'search-kind' }, '가수')]));
+      tools.hidden = !isSong;
+      const play = tools.querySelector<HTMLButtonElement>('.preview-play');
+      if (isSong && play) preview!.assign(play, briefOf(row));
     });
     list.hidden = !rows.length;
     empty.hidden = rows.length > 0;
@@ -224,13 +254,14 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
     });
   }
 
-  function pick(index: number): void {
+  /** Takes a row: an artist shows its songs, a song goes to `use`. */
+  function pick(index: number, use = onPick): void {
     const row = rows[index];
     if (!row || popup.hidden) return;
     if (row.kind === 'artist') return showArtist(row);
     input.value = '';
     close();
-    onPick({ id: row.id, title: row.title, artist: row.artist });
+    use(briefOf(row));
   }
 
   input.addEventListener('input', search);
@@ -254,9 +285,21 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
   });
   // Keep the focus in the field, or the list would close before the click arrives.
   popup.addEventListener('mousedown', (e) => e.preventDefault());
+  const rowAt = (target: EventTarget | null) => [...list.children].indexOf((target as Element).closest('li')!);
+  /** The row under the finger when it went down. The rows are reused: a late answer can put another song there before the click. */
+  let pressed: string | null = null;
+  list.addEventListener('pointerdown', (e) => { pressed = rows[rowAt(e.target)]?.key ?? null; });
   list.addEventListener('click', (e) => {
-    const row = (e.target as Element).closest('li');
-    if (row) pick([...list.children].indexOf(row));
+    const other = pressed !== null && rows[rowAt(e.target)]?.key !== pressed;
+    pressed = null;
+    if (other) e.stopPropagation();
+  }, { capture: true });
+  list.addEventListener('click', (e) => {
+    const at = rowAt(e.target);
+    const tools = (e.target as Element).closest('.search-tools');
+    if (at < 0) return;
+    if (!tools) pick(at);
+    else if ((e.target as Element).closest('.search-heard')) pick(at, onListen);
   });
   return el;
 }

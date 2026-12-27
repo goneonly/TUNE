@@ -299,7 +299,9 @@ describe('연동하기', () => {
     await flush();
     await flush();
     expect(linkOf()).toBeUndefined();
-    expect(pools(api).at(-1)).toEqual([]);
+    // Back at the state before the import, with the pool of then: nothing is asked.
+    expect(pools(api)).toEqual([[], [S.s05, S.s06]]);
+    expect($('.count').textContent).toBe('들은 기록 0');
     expect(document.activeElement).toBe(tile());
     expect($('#connect-live').textContent).toBe(CONNECT_TEXTS.disconnected);
     expect(input().value).toBe('');
@@ -329,6 +331,8 @@ describe('연동하기', () => {
     await flush();
     byText(CONNECT_TEXTS.close).click();
     $('.avatar').click();
+    byText('기록 지우기').click();
+    expect($('#clear-text').textContent).toContain('지워지는 것: 연동해서 가져온 기록.');
     byText('기록 지우기').click();
     await flush();
     expect(linkOf()!.listens).toEqual([]);

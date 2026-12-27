@@ -17,7 +17,7 @@ const tool = (id: string, kind: 'up' | 'down' | 'remove') =>
 const feedback = () => (JSON.parse(localStorage.getItem(STORAGE_KEY)!) as { feedback?: Feedback }).feedback ?? { removed: [], moves: [] };
 const live = () => $('#app > .sr-only[aria-live]').textContent ?? '';
 const focused = () => document.activeElement as HTMLElement;
-const openMenu = async (item: string) => { $('.avatar').click(); byText(item).click(); await flush(); };
+const openMenu = async (item: string) => { $('.avatar').click(); byText(item).click(); if (item === '기록 지우기') byText(item).click(); await flush(); };
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {

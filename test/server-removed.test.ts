@@ -80,3 +80,19 @@ describe('removed songs: the pool', () => {
     expect(JSON.stringify(t.calls)).not.toContain('removed');
   });
 });
+
+describe('removed songs: their names', () => {
+  it('come along for the songs that are stored, and nothing is asked for them', async () => {
+    const t = smallWorld();
+    await run(t, request([sid(1)]));
+    const before = t.calls.length;
+    const response = await run(t, request([sid(1)], [sid(4), sid(99)]));
+    expect(response.removed).toEqual([{ id: sid(4), title: expect.any(String), artist: expect.any(String) }]);
+    expect(response.removed![0]!.title).not.toBe('');
+    expect(JSON.stringify(t.calls.slice(before))).not.toContain(sid(99));
+  });
+
+  it('the key is left out when nothing was removed', async () => {
+    expect(await run(smallWorld(), request([sid(1)]))).not.toHaveProperty('removed');
+  });
+});

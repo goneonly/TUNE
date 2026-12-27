@@ -1,0 +1,14 @@
+/* The songs that were taken out with × (src/ui/removed.ts). */
+.removed-songs { border-bottom: 1px solid var(--hair); }
+.removed-songs ul { margin: 0 0 8px; padding: 0; list-style: none; }
+.removed-songs li { display: flex; align-items: center; gap: 12px; min-height: 52px; }
+.removed-songs li + li { border-top: 1px solid var(--hair); }
+.removed-songs .tile { width: 36px; height: 36px; border-radius: 6px; }
+.removed-songs .name { font-size: 14px; }
+.removed-songs .artist { font-size: 12px; }
+.removed-back {
+  flex: none; min-height: 36px; padding: 0 10px; color: var(--accent-strong); background: var(--fill);
+  border: 0; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.removed-back:hover { background: var(--fill-hover); }
+.removed-back:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

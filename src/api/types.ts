@@ -60,6 +60,8 @@ export interface PoolResponse {
   pendingArtists: string[];
   /** An outside service had trouble, so only stored information was used. */
   degraded: boolean;
+  /** The names of the removed songs of the request that the server knows; left out when there are none. They are in no list above. */
+  removed?: SongBrief[];
   /** Only when the request named a genre: more songs of it (none when the pool has enough). Everything above is the same without it. */
   genre?: GenreSongs;
 }

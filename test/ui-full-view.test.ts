@@ -2,6 +2,7 @@
 /** 전체 보기: no lens, and only the song under the mouse grows, in its place. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ME } from '../src/core/types';
+import { PRESS_CALM_MS } from '../src/ui/hand';
 import { HOVER_LEAST, HOVER_MOST, HOVER_MS, HOVER_SHARE, hoverScale } from '../src/ui/hover';
 import type { Scene, SceneNode } from '../src/ui/select';
 import { createTree, HOME_SHARE, type Motion } from '../src/ui/tree';
@@ -109,7 +110,8 @@ describe('the whole app in 전체 보기', () => {
     await wait(100);
     expect(card(S.s07).hasAttribute('data-pending')).toBe(true);
     expect(grown()).toEqual([S.s07]);
-    await wait(700);
+    // The new graph waits until the hand is calm (hand.ts).
+    await wait(PRESS_CALM_MS + 200);
     // The songs are on their way to their new places: nothing is grown meanwhile.
     expect(grown()).toEqual([]);
     await wait(3000);

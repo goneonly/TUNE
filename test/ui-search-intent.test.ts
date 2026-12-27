@@ -29,7 +29,7 @@ beforeEach(() => {
   api = fakeApi();
   answers = { local: { songs: SONGS, artists: ARTISTS }, songs: { songs: SONGS, artists: [] }, artists: { songs: [], artists: ARTISTS } };
   api.handlers.search = (_q, mode) => answers[mode];
-  document.body.replaceChildren(createSearch({ api, noteFor: () => '', onPick: () => {} }));
+  document.body.replaceChildren(createSearch({ api, noteFor: () => '', onPick: () => {}, onListen: () => {} }));
 });
 afterEach(() => vi.useRealTimers());
 

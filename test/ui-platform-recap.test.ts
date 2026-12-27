@@ -47,6 +47,7 @@ async function begin({ link = LINK as object | null, history = [S.s07] } = {}) {
 const menu = async (item: string) => {
   $('.avatar').click();
   byText(item).click();
+  if (item === '기록 지우기') byText(item).click();
   await flush();
 };
 const lead = () => $('#recap-lead').textContent;

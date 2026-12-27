@@ -52,7 +52,7 @@ async function pick(api: FakeApi, id: string, title: string): Promise<void> {
   input.value = title;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await wait(1500);
-  all('[role="option"]').find((o) => o.textContent!.includes(title))!.click();
+  all('[role="option"]').find((o) => o.textContent!.includes(title))!.parentElement!.querySelector<HTMLElement>('.search-heard')!.click();
 }
 /** The latest song stays at `at`, or as near as the edges of the graph allow. */
 function expectPlace(id: string, at: [number, number]): void {
@@ -338,6 +338,7 @@ it('what is not a listen still goes back to the first view, and the sliders stil
   expect(view()).toEqual(zoomed);
   api.hold.add('pool');
   all('button, [role="menuitem"]').find((b) => b.textContent === '기록 지우기')!.click();
+  $('dialog[open] .primary').click();
   // At once, not only when the new songs have come.
   expect(view().k).toBeCloseTo(HOME, 9);
   api.open('pool').at(-1)!.resolve();

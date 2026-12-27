@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtistBrief, SongBrief } from '../src/api/types';
-import { asksServices, LOCAL_DELAY_MS, REMOTE_DELAY_MS, createSearch } from '../src/ui/search';
+import { asksServices, LOCAL_DELAY_MS, REMOTE_DELAY_MS, createSearch, SEARCH_TEXTS, type SearchOptions } from '../src/ui/search';
 import { abortError, artistId, fakeApi, flush, offline, songId, wait, type FakeApi } from './ui-stub';
 
 const song = (n: number, title = `노래 ${n}`, artist = '가수'): SongBrief => ({ id: songId(n), title, artist });
@@ -9,12 +9,14 @@ const artist = (n: number, name = `가수 ${n}`): ArtistBrief => ({ id: artistId
 
 let api: FakeApi;
 let picked: SongBrief[];
+let heard: SongBrief[];
 let input: HTMLInputElement;
 
-function mount(noteFor: (id: string) => string = () => ''): void {
+function mount(noteFor: (id: string) => string = () => '', preview?: SearchOptions['preview']): void {
   document.body.innerHTML = '';
   picked = [];
-  const el = createSearch({ api, noteFor, onPick: (s) => picked.push(s) });
+  heard = [];
+  const el = createSearch({ api, noteFor, onPick: (s) => picked.push(s), onListen: (s) => heard.push(s), preview });
   document.body.append(el);
   input = el.querySelector('input')!;
   input.focus();
@@ -347,5 +349,101 @@ describe('choosing an artist', () => {
     api.open('search').forEach((c) => c.reject(abortError()));
     await flush();
     expect(empty().textContent).toBe('찾고 있어요');
+  });
+});
+
+describe('the two buttons of a song row', () => {
+  const preview = () => {
+    const pressed: string[] = [];
+    return {
+      pressed,
+      button: () => {
+        const b = document.createElement('button');
+        b.className = 'preview-play';
+        b.addEventListener('click', (e) => { e.stopPropagation(); pressed.push(b.dataset.id!); });
+        return b;
+      },
+      assign: (b: HTMLButtonElement, s: SongBrief) => { b.dataset.id = s.id; },
+    };
+  };
+  const heardButtons = () => [...document.querySelectorAll<HTMLElement>('.search-heard')];
+  const plays = () => [...document.querySelectorAll<HTMLElement>('.search-popup .preview-play')];
+  const isOpen = () => !document.querySelector('.search-popup')!.hasAttribute('hidden');
+  const down = (el: Element) => el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+
+  it('들었어요 hands the song over and closes the window; the row itself opens its page; ▶ does neither', async () => {
+    const player = preview();
+    mount(undefined, player);
+    api.handlers.search = () => ({ songs: [song(1), song(2)], artists: [] });
+    type('no');
+    await wait(500);
+    plays()[1]!.click();
+    expect(player.pressed).toEqual([songId(2)]);
+    expect([isOpen(), picked, heard]).toEqual([true, [], []]);
+    expect(input.value).toBe('no');
+    heardButtons()[1]!.click();
+    expect([isOpen(), picked, heard]).toEqual([false, [], [song(2)]]);
+    expect(input.value).toBe('');
+    type('no');
+    await wait(500);
+    rows()[0]!.click();
+    expect([isOpen(), picked, heard]).toEqual([false, [song(1)], [song(2)]]);
+  });
+
+  it('an option holds no button; the buttons beside it are out of the Tab order and hidden, and the field says where they are', async () => {
+    mount(() => '들음', preview());
+    api.handlers.search = () => ({ songs: [song(1)], artists: [artist(1)] });
+    type('no');
+    await wait(500);
+    expect(document.querySelectorAll('[role="option"] button')).toHaveLength(0);
+    const list = document.querySelector('[role="listbox"]')!;
+    expect([...list.children].every((li) => li.getAttribute('role') === 'none')).toBe(true);
+    for (const b of list.querySelectorAll('button')) {
+      expect(b.getAttribute('tabindex')).toBe('-1');
+      expect(b.closest('[aria-hidden="true"]')).not.toBeNull();
+    }
+    expect(rows().map((r) => r.getAttribute('aria-label'))).toEqual(['가수 1, 가수', '노래 1, 가수, 들음']);
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)!.textContent).toBe(SEARCH_TEXTS.how);
+    // Only songs have them.
+    expect([...list.children].map((li) => li.querySelector('.search-tools')!.hasAttribute('hidden'))).toEqual([true, false]);
+    expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toBe(rows()[0]);
+  });
+
+  it('the songs of an artist have them too', async () => {
+    api.handlers.search = () => ({ songs: [], artists: [artist(1, 'IU')] });
+    api.handlers.artistSongs = () => [song(21, 'IU 노래', 'IU')];
+    type('iu');
+    await wait(500);
+    key('Enter');
+    await flush();
+    heardButtons()[0]!.click();
+    expect(heard).toEqual([song(21, 'IU 노래', 'IU')]);
+  });
+
+  it('a late answer that puts another song under the finger: the press counts for neither', async () => {
+    const player = preview();
+    mount(undefined, player);
+    api.handlers.search = (_q, mode) => ({ songs: mode === 'local' ? [song(1)] : [song(2), song(1)], artists: [] });
+    type('no');
+    await wait(100);
+    for (const button of [heardButtons, plays, rows]) {
+      type('no');
+      await wait(100);
+      const el = button()[0]!;
+      down(el);
+      await wait(400);
+      expect(names()).toEqual(['노래 2', '노래 1']);
+      el.click();
+      expect([isOpen(), picked, heard, player.pressed]).toEqual([true, [], [], []]);
+      key('Escape');
+      key('Escape');
+      await flush();
+    }
+    // The next press counts again.
+    type('no');
+    await wait(500);
+    down(heardButtons()[0]!);
+    heardButtons()[0]!.click();
+    expect(heard).toEqual([song(2)]);
   });
 });

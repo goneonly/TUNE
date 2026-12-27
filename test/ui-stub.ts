@@ -171,12 +171,28 @@ export const type = (selector: string, value: string) => {
 export const save = (state: { profile?: unknown; history?: string[]; settings?: unknown }) =>
   localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, profile: PROFILE, history: [], settings: {}, ...state }));
 
+/** One page holds one app: what an earlier one listens to in the window goes with it, as on a reload. */
+let leave: (() => void)[] = [];
+function open(api: FakeApi): void {
+  leave.splice(0).forEach((stop) => stop());
+  const add = window.addEventListener;
+  window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions) => {
+    add.call(window, type, listener, options);
+    leave.push(() => window.removeEventListener(type, listener, options));
+  }) as typeof window.addEventListener;
+  try {
+    startApp($('#app'), api);
+  } finally {
+    window.addEventListener = add;
+  }
+}
+
 /** Starts the app with whatever is stored, and lets the first pool arrive. */
 export async function start(reduced = true, api: FakeApi = fakeApi(), settle = true): Promise<FakeApi> {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query.includes('reduced-motion') }));
   document.body.innerHTML = '<div id="app"></div>';
   made.length = 0;
-  startApp($('#app'), api);
+  open(api);
   if (settle) await flush();
   return api;
 }

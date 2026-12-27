@@ -97,12 +97,6 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .search-input, .signup-search { width: 100%; height: 36px; padding: 0 12px; background: var(--fill); border: 0; border-radius: 10px; font: inherit; }
 .search-input::placeholder, .signup-search::placeholder, .field input::placeholder { color: var(--muted); opacity: 1; }
 .search-popup { position: absolute; z-index: 3; top: 44px; left: 0; width: 100%; padding: 8px; background: #fff; border-radius: 12px; box-shadow: var(--shadow); }
-.search-popup li { display: flex; gap: 8px; align-items: baseline; padding: 8px; border-radius: 8px; cursor: pointer; }
-.search-popup li[aria-selected="true"], .search-popup li:hover { background: var(--fill); }
-.search-title, .search-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.search-title { flex: 0 1 auto; }
-.search-artist { flex: 1 1 60px; color: var(--muted); font-size: 12px; }
-.search-note { flex: none; color: var(--accent-strong); font-size: 12px; font-weight: 600; }
 .search-empty, .search-more { padding: 8px; color: var(--muted); }
 .search-more { font-size: 12px; }
 .search-kind { flex: none; margin-left: auto; padding: 0 6px; color: var(--accent-strong); background: var(--accent-pale); border-radius: 6px; font-size: 11px; font-weight: 600; }

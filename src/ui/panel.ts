@@ -9,6 +9,7 @@ import {
 import { smallGenreLabel } from '../core/small-genres';
 import { h, setAttrs, svg, syncRows } from './dom';
 import './feedback.css';
+import './song.css';
 import { eraLabel, genreLabel, reasonText, STRENGTH_LABELS, type Profile } from './profile';
 import { createPreviewPlayer, type PreviewNow } from './preview';
 import { pathTo } from './select';
@@ -21,16 +22,32 @@ export type Formula = 'new' | 'old';
 export type Tool = 'up' | 'down' | 'remove';
 export type Page = 'list' | 'song' | 'me';
 
+/** What is known about the listens to the song of the page. */
+export interface Heard {
+  /** How often it was listened to in this app: these can be taken out. */
+  times: number;
+  /** How often it is among the listens that a connected platform gave: these cannot. */
+  imported: number;
+  /** It is the latest listen of all. */
+  latest: boolean;
+  /** 들었어요 would record it now. */
+  again: boolean;
+}
+
 export interface PanelView {
   page: Page;
   profile: Profile;
   history: readonly string[];
+  /** How many listens are recorded; those that still wait for their songs are not in `history`. Left out, all are. */
+  listens?: number;
   compare: boolean;
   /** The formula the graph shows; the red songs and the details follow it. */
   formula: Formula;
   /** old is null unless both are compared. */
   results: { new: Result; old: Result | null };
   selected: string | null;
+  /** What the page of `selected` says about listening to it; null or left out without a page. */
+  heard?: Heard | null;
   settings: Settings;
   /** Only stored songs were used, because an outside service had trouble. */
   degraded: boolean;
@@ -43,6 +60,8 @@ export interface PanelView {
 export interface PanelOptions {
   /** '추천 카테고리' (category.ts): stands above '추천 5곡', and only there. */
   categories?: HTMLElement;
+  /** '뺀 곡' (removed.ts): stands below the list, before 계산 조절. */
+  removed?: HTMLElement;
   song: (id: string) => KnownSong;
   /** Big and small genre of a song in words; null when unknown. */
   genre?: (id: string) => string | null;
@@ -53,6 +72,8 @@ export interface PanelOptions {
   onFormula: (formula: Formula) => void;
   onCompare: (on: boolean) => void;
   onListen: (id: string) => void;
+  /** 기록에서 빼기: takes every listen to the song out that was made in this app. */
+  onTakeOut?: (id: string) => void;
   onSetting: (key: keyof Settings, value: number) => void;
   onSettingDone: () => void;
   /** 위로 (-1) / 아래로 (1) on a row of the recommendations. Without it and onRemove there are no adjustment buttons. */
@@ -84,6 +105,17 @@ export const TOOL_LABELS: Record<Tool, (title: string) => string> = {
   remove: (title) => `'${title}' 추천에서 빼기`,
 };
 const ICONS: Record<Tool, string> = { up: 'M5 10l4-4 4 4', down: 'M5 8l4 4 4-4', remove: 'M5.5 5.5l7 7M12.5 5.5l-7 7' };
+
+export const SONG_TEXTS = {
+  listen: '들었어요',
+  listenRec: '이 곡 들었어요',
+  takeOut: '기록에서 빼기',
+  times: (count: number) => `들은 기록 ${count}번`,
+  imported: (count: number) => `연동해서 가져온 기록 ${count}번은 한 곡씩 뺄 수 없어요.`,
+  latest: '방금 들은 곡',
+  heard: '전에 들은 곡',
+  fresh: '아직 듣지 않은 곡',
+};
 
 export function createPanel(options: PanelOptions) {
   const { song } = options;
@@ -224,7 +256,7 @@ export function createPanel(options: PanelOptions) {
   const openCompare = button('go', '옛 공식과 비교', () => options.onCompare(true));
 
   const listPage = h('section', { class: 'page recommendations' },
-    options.categories ?? null, closeCompare, listTitle, line, balanceButton, list, comparison, shortage, savedOnly, h('div', { class: 'extras' }, settings, openCompare));
+    options.categories ?? null, closeCompare, listTitle, line, balanceButton, list, comparison, shortage, savedOnly, h('div', { class: 'extras' }, options.removed ?? null, settings, openCompare));
   const letGo = () => { listPage.style.removeProperty('--held'); };
   settings.addEventListener('toggle', letGo);
 
@@ -238,16 +270,20 @@ export function createPanel(options: PanelOptions) {
   const songRank = h('p', { class: 'song-rank' });
   const songTile = h('div', { class: 'big-tile' });
   const songBody = h('div');
-  const listen = h('button', { type: 'button', class: 'primary listen' }, '이 곡 들었어요');
+  const listen = h('button', { type: 'button', class: 'primary listen' }, SONG_TEXTS.listenRec);
   listen.addEventListener('click', () => options.onListen(listen.dataset.id!));
   listen.addEventListener('keydown', (e) => {
     if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
   });
+  const times = h('p', { class: 'times' });
+  const takeOut = button('quiet take-out', SONG_TEXTS.takeOut, () => options.onTakeOut?.(listen.dataset.id!));
+  const importedNote = h('p', { class: 'note' });
+  const songHeard = h('div', { class: 'song-heard' }, times, takeOut, importedNote);
   const songPlay = player?.button() ?? null;
   const songFull = player?.link() ?? null;
   const songPage = h('section', { class: 'page details' },
     backToList, h('div', { class: 'song-head' }, songTile, h('div', {}, songRank, songTitle, songArtist, songGenre, songFactsLine)),
-    player ? h('div', { class: 'song-actions' }, songPlay, songFull) : null, listen, songBody);
+    player ? h('div', { class: 'song-actions' }, songPlay, songFull) : null, listen, songHeard, songBody);
 
   /** Steps that are unfolded; they stay so for the next song. */
   const unfolded = new Set<string>();
@@ -371,7 +407,7 @@ export function createPanel(options: PanelOptions) {
   const mePage = h('section', { class: 'page me' },
     backFromMe, meTitle, meWeight, button('secondary', '취향 다시 고르기', options.onRetake), meBody);
 
-  function fillMe({ profile, history, results: { new: { tasteWeight, tasteSongs } } }: PanelView): void {
+  function fillMe({ profile, history, listens = history.length, results: { new: { tasteWeight, tasteSongs } } }: PanelView): void {
     meTitle.textContent = `${profile.name}의 취향`;
     const chips = (items: [string, Strength | null][]) => h('ul', { class: 'chips' }, ...items.map(([name, strength]) =>
       h('li', { title: strength ? `${name}, ${STRENGTH_LABELS[strength]}` : name },
@@ -384,7 +420,7 @@ export function createPanel(options: PanelOptions) {
     const artists = choices(profile.artists, (id) => profile.artistNames[id] ?? id);
     meWeight.replaceChildren(
       h('p', { class: 'weight' }, '지금 추천에서 가입 취향의 비중 ', h('b', {}, percents([tasteWeight, 1 - tasteWeight])[0]!)),
-      h('div', { class: 'balance' }, ...balance(tasteWeight, history.length)),
+      h('div', { class: 'balance' }, ...balance(tasteWeight, listens)),
       h('p', { class: 'note' }, '노래를 들을수록 들은 곡의 비중이 커져요. 가입 취향은 20% 아래로 내려가지 않아요.'),
     );
     meBody.replaceChildren(
@@ -408,6 +444,8 @@ export function createPanel(options: PanelOptions) {
   }, { capture: true });
 
   let shownPage: Page | null = null;
+  /** The recommendations of the last update. */
+  let listed: ReadonlySet<string> = new Set();
 
   /** What the list is called: with the real number of songs, and without one while there are too few and more are looked for. */
   let named = { category: null as string | null, count: 5, compare: false };
@@ -443,7 +481,7 @@ export function createPanel(options: PanelOptions) {
     setAttrs(balanceButton, { 'aria-disabled': rewound === null ? null : 'true' });
     openCompare.disabled = rewound !== null;
     for (const { input } of sliders) input.disabled = rewound !== null;
-    balanceButton.replaceChildren(...balance(results.new.tasteWeight, history.length));
+    balanceButton.replaceChildren(...balance(results.new.tasteWeight, view.listens ?? history.length));
     fillList(list, 'new', compare ? [] : recs, view);
     (['new', 'old'] as const).forEach((which, i) => {
       const mine = compare ? results[which]?.recommendations ?? [] : [];
@@ -461,26 +499,39 @@ export function createPanel(options: PanelOptions) {
       ? recs.length ? `추천할 수 있는 ${category} 노래가 ${recs.length}곡뿐이에요.` : `추천할 수 있는 ${category} 노래가 없어요. 다른 카테고리를 고르거나 노래를 더 들어 보세요.`
       : recs.length ? `조건에 맞는 곡이 ${recs.length}곡뿐이에요.` : '추천할 곡을 찾지 못했어요. 취향을 다시 고르거나 다른 노래를 들어 보세요.';
 
-    const rec = recs.find((r) => r.id === view.selected);
-    if (page === 'song' && rec) {
-      const { title, artist } = song(rec.id);
-      songRank.textContent = formula === 'new' ? `${category ? `${category} ` : ''}추천 ${rec.rank}위` : `옛 공식 ${rec.rank}위`;
+    // The page of any song; for a recommended one also why it is recommended.
+    const id = view.selected;
+    if (page === 'song' && id !== null) {
+      const rec = recs.find((r) => r.id === id);
+      const { title, artist, cover } = song(id);
+      const heard = view.heard ?? { times: 0, imported: 0, latest: false, again: true };
+      songRank.textContent = !rec ? (heard.latest ? SONG_TEXTS.latest : heard.times || heard.imported ? SONG_TEXTS.heard : SONG_TEXTS.fresh)
+        : formula === 'new' ? `${category ? `${category} ` : ''}추천 ${rec.rank}위` : `옛 공식 ${rec.rank}위`;
       songTitle.textContent = title;
       songArtist.textContent = artist;
-      songGenre.textContent = options.genre?.(rec.id) ?? '';
+      songGenre.textContent = options.genre?.(id) ?? '';
       songGenre.hidden = !songGenre.textContent;
-      songFactsLine.textContent = songFacts(song(rec.id));
+      songFactsLine.textContent = songFacts(song(id));
       songFactsLine.hidden = !songFactsLine.textContent;
-      songTile.replaceChildren(tile(rec.id, song(rec.id).cover));
-      songBody.replaceChildren(...(rec.breakdown
+      songTile.replaceChildren(tile(id, cover));
+      songBody.replaceChildren(...(!rec ? [] : rec.breakdown
         ? newDetails(rec.id, rec.breakdown, rec.rank, result.tree.get(rec.id)?.tagOnlyLink ?? false, view)
         : oldDetails(rec, result)));
-      listen.dataset.id = rec.id;
-      if (songPlay) player?.assign(songPlay, rec.id);
-      if (songFull) player?.assignLink(songFull, rec.id);
+      listen.dataset.id = id;
+      listen.textContent = rec ? SONG_TEXTS.listenRec : SONG_TEXTS.listen;
+      listen.hidden = !rec && !heard.again;
+      songHeard.hidden = !heard.times && !heard.imported;
+      times.textContent = SONG_TEXTS.times(heard.times);
+      times.hidden = takeOut.hidden = !heard.times;
+      importedNote.textContent = heard.imported ? SONG_TEXTS.imported(heard.imported) : '';
+      importedNote.hidden = !heard.imported;
+      if (songPlay) player?.assign(songPlay, id);
+      if (songFull) player?.assignLink(songFull, id);
     }
-    // A preview stops when its song leaves the recommendations.
-    player?.keepOnly(new Set([...results.new.recommendations, ...(results.old?.recommendations ?? [])].map((r) => r.id)));
+    // A preview stops when its song leaves the recommendations. One that was never among them (a search result) plays on.
+    const now = new Set([...results.new.recommendations, ...(results.old?.recommendations ?? [])].map((r) => r.id));
+    if (player?.playing && listed.has(player.playing)) player.keepOnly(now);
+    listed = now;
     if (page === 'me') fillMe(view);
 
     for (const { key, input, output } of sliders) {

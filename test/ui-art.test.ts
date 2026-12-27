@@ -65,7 +65,7 @@ describe('art: covers over the generated pictures', () => {
       document.body.innerHTML = '';
       const api = fakeApi();
       api.handlers.search = () => ({ songs: [{ id: songId(1), title: 'A', artist: 'x', cover: true }, { id: songId(2), title: 'B', artist: 'y' }], artists: [] });
-      const el = createSearch({ api, noteFor: () => '', onPick: () => {} });
+      const el = createSearch({ api, noteFor: () => '', onPick: () => {}, onListen: () => {} });
       document.body.append(el);
       const input = el.querySelector('input')!;
       input.focus();

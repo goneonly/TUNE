@@ -9,6 +9,9 @@ export const AREA_MS = 450;
 export const AREA_MOST = 4;
 /** An empty place counts for the area only this far from every song (from its edge, in px): a missed click on a song must not move the view. */
 export const AREA_CLEAR = 24;
+/** Beside a song a miss reaches a little further, and the names of songs count as well. */
+export const AREA_MISS = 28;
+export const AREA_MISS_NAME = 10;
 /** And only this long after the last press on a song. */
 export const AREA_QUIET_MS = 700;
 /** Room between the area and the edge of the graph, in px. */

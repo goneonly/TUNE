@@ -71,8 +71,11 @@ export function createGroupLayer() {
   const names = svg('g');
   const el = svg('g', { class: 'genre-groups', 'aria-hidden': 'true', 'pointer-events': 'none' });
   el.append(areas, names);
-  let placed: { el: SVGTextElement; x: number; y: number; w: number; group: GenreGroup }[] = [];
+  let placed: { el: SVGTextElement; x: number; y: number; w: number; group: GenreGroup; shift: number }[] = [];
   let drawn: readonly GenreGroup[] = [];
+  /** Places tried for a name, in px on the screen below its first one: genre names give way to the names of songs. */
+  const SHIFTS = [0, 16, 32, 48];
+  let shiftK = 1;
   /** The area under the mouse (area-press.ts). */
   let marked: GenreGroup | null = null;
   let lastK = Number.NaN;
@@ -80,7 +83,8 @@ export function createGroupLayer() {
 
   const writeNames = (k: number) => {
     const scale = (1 / k).toFixed(4);
-    for (const n of placed) n.el.setAttribute('transform', `translate(${n.x.toFixed(1)},${n.y.toFixed(1)}) scale(${scale})`);
+    shiftK = k;
+    for (const n of placed) n.el.setAttribute('transform', `translate(${n.x.toFixed(1)},${(n.y + (SHIFTS[n.shift] ?? 0) / k).toFixed(1)}) scale(${scale})`);
   };
 
   return {
@@ -110,7 +114,7 @@ export function createGroupLayer() {
         boxes.push(box);
         const label = svg('text', { class: 'genre-label', 'data-genre': g.genre, fill: GROUP_COLORS[g.genre].text });
         label.textContent = text;
-        placed.push({ el: label, x, y, w, group: g });
+        placed.push({ el: label, x, y, w, group: g, shift: 0 });
       }
       names.replaceChildren(...placed.map((n) => n.el));
       lastK = Number.NaN;
@@ -129,8 +133,36 @@ export function createGroupLayer() {
     },
     /** The area whose name is at a place on the screen; the names keep their size at every zoom. */
     named(sx: number, sy: number, { x, y, k }: { x: number; y: number; k: number }): GenreGroup | null {
-      return placed.find((n) => Math.abs(sx - (x + k * n.x)) <= n.w / 2 + LABEL_GAP
-        && sy >= y + k * n.y - LABEL_HEIGHT && sy <= y + k * n.y + LABEL_GAP)?.group ?? null;
+      return placed.find((n) => {
+        const bottom = y + k * n.y + (SHIFTS[n.shift] ?? 0);
+        return n.shift >= 0 && Math.abs(sx - (x + k * n.x)) <= n.w / 2 + LABEL_GAP && sy >= bottom - LABEL_HEIGHT && sy <= bottom + LABEL_GAP;
+      })?.group ?? null;
+    },
+    /** The names of songs on the screen: a genre name that one of them covers moves down a little, or goes when there is no room in its area. */
+    avoid(songs: readonly { left: number; right: number; top: number; bottom: number }[], { x, y, k }: { x: number; y: number; k: number }): void {
+      let changed = false;
+      const taken: typeof songs[number][] = [];
+      for (const n of placed) {
+        const boxAt = (shift: number) => {
+          const [mx, by] = [x + k * n.x, y + k * n.y + SHIFTS[shift]!];
+          return { left: mx - n.w / 2 - 2, right: mx + n.w / 2 + 2, top: by - LABEL_HEIGHT + 2, bottom: by + 3 };
+        };
+        const free = (shift: number) => {
+          const box = boxAt(shift);
+          const hits = (b: typeof box) => box.left < b.right && box.right > b.left && box.top < b.bottom && box.bottom > b.top;
+          // Further down it still has to lie in its own area.
+          return !songs.some(hits) && !taken.some(hits) && (shift === 0 || areaAt([n.group], { x: n.x, y: n.y + SHIFTS[shift]! / k }) !== null);
+        };
+        // Where it is it stays while it can: a name must not jump to and fro.
+        const next = n.shift >= 0 && free(n.shift) ? n.shift : SHIFTS.findIndex((_, i) => free(i));
+        if (next >= 0) taken.push(boxAt(next));
+        if (next === n.shift) continue;
+        n.shift = next;
+        if (next < 0) n.el.setAttribute('display', 'none');
+        else n.el.removeAttribute('display');
+        changed = true;
+      }
+      if (changed) writeNames(shiftK);
     },
     /** The area at a place of the scene. */
     at: (place: { x: number; y: number }) => areaAt(drawn, place),

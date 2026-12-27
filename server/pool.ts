@@ -4,7 +4,7 @@ import { chooseTags, mainArtist, plain, plainTitle } from '../scripts/select.mjs
 import type { CoListen, GenreId, GenreSongs, Song } from '../src/core/index.ts';
 import { CATEGORY_WANTED, GENRES, eraOf, inGenre, vectorizeTags, withGenreSongs } from '../src/core/index.ts';
 import { cosine, norm } from '../src/core/tags.ts';
-import type { PoolRequest, PoolResponse } from '../src/api/types.ts';
+import type { PoolRequest, PoolResponse, SongBrief } from '../src/api/types.ts';
 import type { Catalog, SimilarEntry } from './catalog.ts';
 import { coverKnown } from './covers.ts';
 import { buildRelations, orderSimilarArtists, parseGenreList, parsePerformers, startGenres, withAlbumTags } from './evidence.ts';
@@ -509,7 +509,17 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const queue = [...new Set(handOverIds)].filter((id) => !catalog.cachedSimilar(id) || stale.includes(id)).slice(0, BACKGROUND_LISTS);
     for (const id of queue) catalog.similar(id, 'background', handOver.signal).catch(() => {});
 
-    return { songs, edges, relations, listenCounts, missing: missingHeard, pendingArtists, degraded, ...(more ? { genre: more } : {}) };
+    // The names of the removed songs, for the list of them on the screen. Only what is stored: nothing is asked for.
+    const taken = db.getSongs([...excluded]);
+    const removed = [...excluded].flatMap((id): SongBrief[] => {
+      const row = taken.get(id);
+      return row && row.title !== '' ? [{ id, title: row.title, artist: row.artist, ...(coverKnown(row, catalog.now()) ? { cover: true } : {}) }] : [];
+    });
+
+    return {
+      songs, edges, relations, listenCounts, missing: missingHeard, pendingArtists, degraded,
+      ...(removed.length ? { removed } : {}), ...(more ? { genre: more } : {}),
+    };
   }
 
   return { build };

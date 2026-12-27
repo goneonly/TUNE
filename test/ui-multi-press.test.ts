@@ -25,7 +25,7 @@ const problem = () => $('.notice.problem');
 const asked = (api: FakeApi) => api.of('pool').map((c) => (c.args[0] as PoolRequest).history);
 const isBusy = () => $('.recommendations > .recs').hasAttribute('aria-busy');
 const basis = () => vi.mocked(lastRecommender().recommend).mock.lastCall![1];
-const menu = (item: string) => { $('.avatar').click(); byText(item).click(); };
+const menu = (item: string) => { $('.avatar').click(); byText(item).click(); if (item === '기록 지우기') byText(item)?.click(); };
 const otherTab = (state: Parameters<typeof save>[0] | null) => {
   if (state) save(state);
   else localStorage.removeItem(STORAGE_KEY);
@@ -39,7 +39,7 @@ const pick = async (id: string, title: string, api: FakeApi) => {
   input.value = title;
   input.dispatchEvent(new Event('input'));
   await wait(100);
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  $('.search-heard').click();
 };
 /** Nothing is left behind: no marks, no busy list, no message, and no request or timer that comes later. */
 const expectRest = async (api: FakeApi) => {
@@ -161,8 +161,10 @@ describe('pressing several songs', () => {
     expect(stored().history).toEqual([S.s07, S.s08]);
     api.open('pool')[0]!.resolve();
     await flush();
-    // Settled: s07 is an earlier listen now and can be listened to again.
+    // Settled: s07 is an earlier listen now and can be listened to again, on its page.
     press(card(S.s07));
+    expect(stored().history).toEqual([S.s07, S.s08]);
+    byText('들었어요').click();
     expect(stored().history).toEqual([S.s07, S.s08, S.s07]);
   });
 
@@ -329,14 +331,19 @@ describe('everything else meanwhile', () => {
     api.open('pool')[0]!.resolve();
     await flush();
     press(card(S.s10));
+    // The newest first: s10, s09, then the clearing.
     byText('되돌리기').click();
-    expect(stored().history).toEqual([S.s05, S.s07, S.s09, S.s10]);
+    expect(stored().history).toEqual([S.s09]);
+    byText('되돌리기').click();
+    expect(stored().history).toEqual([]);
+    byText('되돌리기').click();
+    expect(stored().history).toEqual([S.s05, S.s07]);
     // s07 was never answered for, so it is checked now.
     const call = api.open('pool')[0]!;
-    expect((call.args[0] as PoolRequest).history).toEqual([S.s05, S.s07, S.s09, S.s10]);
+    expect((call.args[0] as PoolRequest).history).toEqual([S.s05, S.s07]);
     call.resolve({ ...poolFor(call.args[0] as PoolRequest), missing: [S.s07] });
     await flush();
-    expect(stored().history).toEqual([S.s05, S.s09, S.s10]);
+    expect(stored().history).toEqual([S.s05]);
     await expectRest(api);
   });
 

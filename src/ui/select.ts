@@ -21,6 +21,8 @@ export interface SceneNode {
   heard: boolean;
   /** The latest listen; `heard` is true as well. */
   latest: boolean;
+  /** 1 for the latest song that was listened to, 2 for the one before, up to RECENT; undefined for the others. */
+  recent?: number;
   /** On the strongest path to a recommendation. */
   onPath: boolean;
   /** Weight and kind of the line to the parent. */
@@ -43,6 +45,9 @@ export interface Scene {
   width: number;
   height: number;
 }
+
+/** So many of the songs listened to last get a name. */
+export const RECENT = 5;
 
 type Kind = 'me' | 'rec' | 'latest' | 'marked' | 'plain';
 /**
@@ -108,13 +113,14 @@ export function buildScene(result: Result, history: readonly string[], view: Siz
   const ranks = new Map(recommendations.map((r) => [r.id, r.rank]));
   const onPath = new Set(recommendations.flatMap((r) => pathTo(tree, r.id)));
   const listened = new Set(history);
+  const recent = [...new Set([...history].reverse())].filter((id) => tree.has(id)).slice(0, RECENT);
   const taste = new Set(result.tasteSongs.map((s) => s.id));
   const closeness = closenessOf(tree);
   const room = Math.min(1, Math.max(CROWDED, Math.sqrt((view.width * view.height) / Math.max(1, tree.size)) / ROOMY));
   const nodes = [...tree.values()].map(({ id, parent, weight, tagOnlyLink, origin, depth }): SceneNode => ({
     id, parent, weight, origin, depth, dashed: tagOnlyLink, closeness: closeness.get(id) ?? 1, room, rank: ranks.get(id) ?? null, onPath: onPath.has(id),
     role: id === ME ? 'me' : ranks.has(id) ? 'rec' : 'song',
-    taste: taste.has(id), heard: listened.has(id), latest: id === history.at(-1), x: 0, y: 0,
+    taste: taste.has(id), heard: listened.has(id), latest: id === history.at(-1), recent: recent.indexOf(id) + 1 || undefined, x: 0, y: 0,
   }));
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const spots = arrange(tree, view, (id) => {

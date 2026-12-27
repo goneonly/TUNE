@@ -353,6 +353,37 @@ describe('taking out many songs of a category', () => {
 });
 
 describe('listening while a category is chosen', () => {
+  it('a press taken back at once: no pool for it, the genre and its songs stay; a genre that was being looked for is looked for again', async () => {
+    const api = await open();
+    api.hold.add('pool');
+    await choose('재즈');
+    expect(asked(api)).toEqual([undefined, 'jazz']);
+    press(card(ROCK[6]!.id));
+    expect(api.open('pool').filter((c) => !c.signal.aborted)).toHaveLength(0);
+    byText(TEXTS.undo).click();
+    await flush();
+    expect(asked(api)).toEqual([undefined, 'jazz', 'jazz']);
+    api.open('pool').at(-1)!.resolve();
+    await flush();
+    const five = rows();
+    expect(five.every((id) => tagOf(id) === 'jazz')).toBe(true);
+    press(card(ROCK[6]!.id));
+    byText(TEXTS.undo).click();
+    await wait(PRESS_QUIET_MS + 1000);
+    expect(asked(api)).toHaveLength(3);
+    expect([rows(), chosen()]).toEqual([five, ['재즈']]);
+  });
+
+  it('a song taken out of the history changes the genres of the bar at once', async () => {
+    await open([KPOP[0]!.id, JAZZ[1]!.id, JAZZ[0]!.id]);
+    expect(names()).toEqual(['종합', '재즈', 'K-pop', '메탈']);
+    press(card(KPOP[0]!.id));
+    byText('기록에서 빼기').click();
+    expect(names()).toEqual(['종합', '재즈', '메탈']);
+    byText(TEXTS.undo).click();
+    expect(names()).toEqual(['종합', '재즈', 'K-pop', '메탈']);
+  });
+
   it('asks once for the presses together with the genre, and stays in the category', async () => {
     const api = await open();
     await choose('재즈');

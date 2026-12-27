@@ -18,7 +18,7 @@ const click = async (el: HTMLElement) => {
   el.click();
   await settle();
 };
-const openMenu = async (item: string) => { $('.avatar').click(); await click(byText(item)); };
+const openMenu = async (item: string) => { $('.avatar').click(); await click(byText(item)); if (item === '기록 지우기' && byText(item)) await click(byText(item)); };
 const rows = () => all('.recommendations > .recs .rec-row').map((b) => b.dataset.id);
 const slide = (key: string, value: string) => {
   const slider = $<HTMLInputElement>(`#setting-${key}`);
@@ -44,7 +44,7 @@ describe('pressing songs', () => {
     expect($('.count').textContent).toBe('들은 기록 0');
   });
 
-  it('red explains without recording, grey is recorded and becomes the latest, the latest does nothing', async () => {
+  it('red explains without recording, grey is recorded and becomes the latest, black opens its page', async () => {
     await startSignedUp();
     await tap(card(S.s03));
     expect($('.details h2').textContent).toBe('곡 s03');
@@ -56,6 +56,8 @@ describe('pressing songs', () => {
     expect($('.details').hidden).toBe(true);
     await tap(card(S.s07));
     expect(stored().history).toEqual([S.s07]);
+    expect($('.details').hidden).toBe(false);
+    expect($('.song-rank').textContent).toBe('방금 들은 곡');
     expect(looks('me')).toEqual([ME]);
     await tap(card(S.s01));
     await click(byText('이 곡 들었어요'));
@@ -367,14 +369,16 @@ describe('sliders, reset and storage', () => {
     expect(stored()).toMatchObject({ history: [S.s07], settings: { lambda: 0.4 }, profile: PROFILE });
   });
 
-  it('undo within 5 seconds restores the history and keeps newer picks', async () => {
+  it('undo within 5 seconds restores the history; a newer pick is taken back first', async () => {
     vi.useFakeTimers();
     await startSignedUp([S.s05, S.s07]);
     await openMenu('기록 지우기');
     expect(stored()).toMatchObject({ history: [], profile: PROFILE });
     await tap(card(S.s09));
     await click(byText('되돌리기'));
-    expect(stored().history).toEqual([S.s05, S.s07, S.s09]);
+    expect(stored().history).toEqual([]);
+    await click(byText('되돌리기'));
+    expect(stored().history).toEqual([S.s05, S.s07]);
     await openMenu('기록 지우기');
     vi.advanceTimersByTime(5001);
     expect($('.notice').hidden).toBe(true);

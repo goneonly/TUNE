@@ -10,13 +10,15 @@ import { createFinalPick } from './carousel';
 import { CATEGORY_TEXTS, createCategoryBar } from './category';
 import { createConnectDialog } from './connect';
 import { h, setAttrs } from './dom';
+import { adopt, arrange, idsOf, listenTo, putBack, without, withoutSong, type Listen, type Listens } from './history';
 import { emptied, listensOf, type Link } from './listens';
 import { mainGenres, type GenreGroup } from '../core/groups';
 import { genreText } from '../core/small-genres';
 import { createLogo } from './logo';
 import { createGroupLegend, createGroupToggle, groupsOfScene, readGroupsOn, writeGroupsOn } from './groups';
-import { createDeleteDialog, createMenu } from './menu';
-import { createPanel, type Formula, type Page } from './panel';
+import { createClearDialog, createDeleteDialog, createMenu } from './menu';
+import { createOffers } from './offers';
+import { createPanel, type Formula, type Heard, type Page } from './panel';
 import { createPlayBar, liftAbove, PLAYBAR_TEXTS, type PlayBar } from './playbar';
 import { createRecapView, RECAP_TEXTS } from './recap';
 import { effectOf } from './preview-effect';
@@ -24,8 +26,10 @@ import { createRewind, REWIND_TEXTS } from './rewind';
 import { clearRecaps } from './recap-store';
 import { createPlatformRecap } from './platform-recap';
 import { createPlatformDialog, currentPlatform, PLATFORM_MENU_TEXT, platformMessage, showPlatformInMenu } from './platform-menu';
+import { dropKept, fits, isFresh, keyOf, readKept, writeKept, type Kept } from './pool-store';
 import { PREVIEW_TEXTS, type PreviewNow } from './preview';
 import { genreLabel, reasonText, tasteOf, type Profile } from './profile';
+import { createRemovedSongs } from './removed';
 import { createSearch } from './search';
 import { buildScene, type Scene } from './select';
 import { createSignup } from './signup';
@@ -34,7 +38,6 @@ import { appendListen, erase, LEGACY_KEYS, load, save, STORAGE_KEY, type LoadSta
 import { artistLabel, UNKNOWN_ARTIST } from './text';
 import { createTree, type KeepView, type Look, type Motion } from './tree';
 
-const UNDO_MS = 5000;
 /** In narrow windows the page scrolls, so the graph cannot take its height from the window. */
 const STACKED_HEIGHT = 620;
 /** On a very narrow phone it gets higher, so that all songs still have room. In square pixels. */
@@ -55,6 +58,8 @@ export const WORKING_LONG_MS = 8000;
 /** After signing up the chosen artists get this long to be found; the server is asked again this often. */
 export const ARTISTS_WAIT_MS = 20_000;
 export const ARTISTS_POLL_MS = 3000;
+/** So many earlier pools stay in memory, for the way back (pool-store.ts). */
+const POOLS_IN_MEMORY = 8;
 
 const quoted = (titles: string[]) => titles.map((title) => `'${title}'`).join(', ');
 
@@ -80,9 +85,17 @@ export const TEXTS = {
   badAnswer: '서버의 답을 이해하지 못했어요. 화면을 새로고침해 보세요.',
   removed: (title: string) => `'${title}' 추천에서 뺐어요.`,
   undo: '되돌리기',
+  recorded: (title: string) => `'${title}' 들은 곡으로 기록했어요`,
+  takenBack: (title: string) => `'${title}' 기록을 되돌렸어요.`,
+  /** Every listen to a song at once; `times`: how many they were. */
+  takenOut: (title: string, times: number) => `'${title}' 들은 기록${times > 1 ? ` ${times}번` : ''}을 뺐어요.`,
+  putBack: (title: string) => `'${title}' 들은 기록을 다시 넣었어요.`,
+  /** For screen readers: what 되돌리기 takes back now, after it was used once. */
+  stillOffered: (message: string) => `되돌리기를 한 번 더 누를 수 있어요: ${message}`,
   restored: (title: string) => `'${title}' 다시 추천에 넣었어요.`,
   moved: (title: string, rank: number) => `'${title}' 지금 ${rank}위예요.`,
   movedOut: (title: string) => `'${title}' 추천 5곡에서 밀려났어요.`,
+  alreadyLatest: (title: string) => `'${title}' 방금 들은 곡이에요.`,
   cleared: '기록을 지웠어요.',
   clearedAll: '기록과 추천 조정을 지웠어요.',
 };
@@ -93,15 +106,23 @@ function createNotice(className: string, hide: () => void) {
   const button = h('button', { type: 'button' });
   const el = h('div', { class: className, hidden: true }, text, button);
   let action: (() => void) | null = null;
-  button.addEventListener('click', () => {
+  let stays = false;
+  // The next thing to take back can stand on the same button at once: a double click or a held key takes back only one.
+  button.addEventListener('click', (e) => {
+    if (stays && e.detail > 1) return;
     const run = action;
-    hide();
+    if (!stays) hide();
     run?.();
+  });
+  button.addEventListener('keydown', (e) => {
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
   });
   return {
     el, button,
-    show(message: string, label: string, onAction: (() => void) | null = null): void {
+    /** keep: whoever gave the action closes the notice, not the press. */
+    show(message: string, label: string, onAction: (() => void) | null = null, keep = false): void {
       text.textContent = message;
+      stays = keep;
       button.textContent = label;
       action = onAction;
       el.hidden = false;
@@ -111,9 +132,6 @@ function createNotice(className: string, hide: () => void) {
       el.hidden = true;
       action = null;
       return had;
-    },
-    get text(): string {
-      return text.textContent ?? '';
     },
   };
 }
@@ -162,10 +180,7 @@ function createWorking(onText: (text: string | null) => void) {
   };
 }
 
-/** A song that was pressed. wasRemoved: it had been taken out of the recommendations; the press undid that. */
-interface Press { id: string; wasRemoved: boolean }
-
-type Outcome = { kind: 'ok'; pool: PoolResponse } | { kind: 'failed'; error: ApiError } | { kind: 'stale' };
+type Outcome = { kind: 'ok'; pool: PoolResponse; kept: Kept } | { kind: 'failed'; error: ApiError } | { kind: 'stale' };
 
 export function startApp(root: HTMLElement, api: Api): void {
   /** The calculation over the latest pool; null until the first one has come. */
@@ -187,6 +202,8 @@ export function startApp(root: HTMLElement, api: Api): void {
   // The cover, the album and the length come along when the screen knows them (art.ts); a pool's song has them all.
   const remember = ({ id, title, artist, cover, album, releaseDate, lengthMs }: KnownSong) =>
     known.set(id, { id, title, artist: artistLabel(artist), ...(cover ? { cover } : {}), album, releaseDate, lengthMs });
+  /** A song that only an answer named (a search, the removed songs): what is known already may say more. */
+  const meet = (brief: SongBrief) => { if (!known.has(brief.id)) remember(brief); };
   /** "팝 · 댄스 팝" for a song of the pool; null when its genre is unknown. */
   const genreOf = (id: string) => {
     const found = engine()?.songs.get(id) ?? recommender?.songs.get(id);
@@ -201,22 +218,27 @@ export function startApp(root: HTMLElement, api: Api): void {
    * The listens pressed here are kept in two parts, and everything else is derived from them:
    * `base` are the ones a pool has answered for, `pending` the ones pressed since, in the order of the presses.
    * Saved and sent is recorded() = base + pending; the results are calculated from basis() = base only.
+   * Every listen is a thing of its own (history.ts), so that one of them can be taken back.
    * A press adds to `pending`; settle() moves all of them to `base` at once, or drops them.
    */
-  let base = loaded.history;
-  let pending: Press[] = [];
-  const recorded = () => pending.reduce((all, { id }) => appendListen(all, id), base);
+  let base: readonly Listen[] = loaded.history.map((id) => listenTo(id));
+  let pending: readonly Listen[] = [];
+  const listens = (): Listens => ({ settled: base, waiting: pending });
+  const setListens = (next: Listens) => { base = next.settled; pending = next.waiting; };
+  const recorded = () => idsOf([...base, ...pending]);
   /** The connected platform and its imported listens (docs/impl/D-platform-connect.md); null when not connected. */
   let link: Link | null = loaded.link ?? null;
   /** Every listen that counts: the imported ones (oldest first), then the ones pressed here. At most 100. */
   const counted = () => listensOf(recorded(), link);
   /** The listens that the shown results are calculated for. A new listen counts only when its pool has come. */
-  const basis = () => listensOf(base, link);
+  const basis = () => listensOf(idsOf(base), link);
   let canSave = loaded.status !== 'blocked';
   let compare = false;
   let formula: Formula = 'new';
   let page: Page = 'list';
   let selected: string | null = null;
+  /** The page of `selected` was opened to see why it is recommended: it closes when it is not recommended any more. */
+  let asReason = false;
   let results: { new: Result; old: Result | null } | null = null;
   let degraded = false;
   /** Songs of the listened ids and of the latest pool, for '리캡' (a new map per pool, so caches keyed by the map stay right). */
@@ -227,7 +249,15 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   // ---- Page -------------------------------------------------------------
 
-  const notice = createNotice('notice', hideNotice);
+  const notice = createNotice('notice', () => offers.closed());
+  /** What can be taken back for five seconds (offers.ts). */
+  const offers = createOffers({
+    label: TEXTS.undo,
+    show: (message, onAction, label, keep) => notice.show(message, label, onAction, keep),
+    hide: hideNotice,
+    waiting: () => owed,
+    onNext: (message) => announce(`${live.textContent} ${TEXTS.stillOffered(message)}`),
+  });
   /** Failures of the server (design doc 7.3). Apart from the other notice, so that the undo of the history stays reachable. */
   const problem = createNotice('notice problem', hideProblem);
   const notices = h('div', { class: 'notices' }, notice.el, problem.el);
@@ -266,7 +296,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       // Not while an answer is on its way: the five are about to change anyway. The old formula is not asked.
       const from = engine();
       if (!profile || !results || !from || owed || rewind.on || formula !== 'new') return null;
-      const next = from.recommend(profile, listensOf(appendListen(base, id), link), settings, restoreSong(feedback, id), ...(category ? [category] : []));
+      const next = from.recommend(profile, listensOf(appendListen(idsOf(base), id), link), settings, restoreSong(feedback, id), ...(category ? [category] : []));
       return effectOf(results.new.recommendations, next.recommendations);
     },
     song, onPress, onResize, isNarrow, genre: genreOf,
@@ -289,12 +319,14 @@ export function startApp(root: HTMLElement, api: Api): void {
    * The pictures themselves are kept, because a browser that has let go of one asks for it again.
    */
   let covered = new Map<string, HTMLImageElement>();
+  const removedSongs = createRemovedSongs({ song, onBack: bringBack });
   const panel = createPanel({
+    removed: removedSongs.el,
     song: (id) => (rewind.on && !covered.has(id) ? { ...song(id), cover: false } : song(id)), genre: genreOf, categories: bar.el,
     onSelect(id, from) {
       if (rewind.on) return;
       if (from !== formula) showFormula(from, id);
-      else showDetails(id);
+      else showSong(id);
       tree.reveal(id);
       tree.flow(id);
       panel.focus();
@@ -326,6 +358,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       listen(id);
       panel.focus();
     },
+    onTakeOut: takeOut,
     onSetting(key, value) {
       if (rewind.on) return;
       settings = { ...settings, [key]: value };
@@ -349,12 +382,23 @@ export function startApp(root: HTMLElement, api: Api): void {
     },
     onPick(brief) {
       backToNow();
-      if (!known.has(brief.id)) remember(brief);
-      if (isRecommended(brief.id)) {
-        showDetails(brief.id);
-        tree.reveal(brief.id);
-      } else listen(brief.id);
+      meet(brief);
+      showSong(brief.id);
+      tree.reveal(brief.id);
+      bringPanel();
+      panel.focus();
     },
+    onListen(brief) {
+      backToNow();
+      meet(brief);
+      // The window is closed by now: without a word it would look as if the press was lost.
+      if (counted().at(-1) === brief.id) announce(TEXTS.alreadyLatest(brief.title));
+      else listen(brief.id);
+    },
+    preview: panel.player ? {
+      button: () => panel.player!.button(),
+      assign: (button, brief) => { meet(brief); panel.player!.assign(button, brief.id); },
+    } : undefined,
   });
   const menu = createMenu([
     { text: '내 취향 보기', onPick: () => { backToNow(); showMe(); bringPanel(); panel.focus(); } },
@@ -362,7 +406,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     { text: PLATFORM_MENU_TEXT, onPick: () => platforms.open() },
     { text: RECAP_TEXTS.menu, onPick: () => recapView.open() },
     { text: '취향 다시 고르기', onPick: retake },
-    { text: '기록 지우기', onPick: clearHistory },
+    { text: '기록 지우기', onPick: askClear },
     { text: '프로필 삭제', onPick: () => dialog.open(), danger: true },
   ], {
     // Where the data comes from: the licences ask for it to be shown (README, 데이터와 라이선스).
@@ -373,6 +417,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     ],
   });
   const dialog = createDeleteDialog(deleteProfile);
+  const clearDialog = createClearDialog(() => menu.toggle, clearHistory);
   const connect = createConnectDialog({
     returnTo: () => menu.toggle,
     importListens: api.importListens ? (request, signal) => api.importListens!(request, signal) : undefined,
@@ -415,7 +460,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   });
   /** The row below the graph; the rewind stands in its place. */
   const belowTree = h('div', { class: 'below-tree' },
-    h('p', { class: 'rule' }, '회색·흰색 노래는 누르면 들은 곡으로 기록하고, 빨간 노래는 추천된 까닭을 보여줘요.'),
+    h('p', { class: 'rule' }, '회색·흰색 노래는 누르면 들은 곡으로 기록하고, 빨간·검은 노래는 노래 화면을 보여줘요.'),
     legend, groupToggle, rewind.button, tree.controls);
   const treeArea = h('section', { class: 'tree-area', 'aria-label': '추천 그래프' }, tree.el, belowTree, rewind.el);
   const app = h('div', { class: 'app', hidden: true },
@@ -423,7 +468,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     h('main', {},
       treeArea,
       panel.el),
-    dialog.el, connect.el, platforms.el, recapView.el, finalPick.el);
+    dialog.el, clearDialog.el, connect.el, platforms.el, recapView.el, finalPick.el);
   /** The play bar at the bottom shows and controls the 10-second preview (backlog 7). Without previews there is none. */
   if (panel.player) {
     playBar = createPlayBar({ onToggle: toggleBar, onPrevious: () => stepPreview(-1), onNext: () => stepPreview(1) });
@@ -447,6 +492,55 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** While the first pool of a screen (start, sign-up) is waited for: asks for it again. That screen then does the rest. */
   let opening: (() => void) | null = null;
 
+  /** The pool on the screen with the state it belongs to (pool-store.ts), and the earlier ones by their state, the latest last. */
+  let current: Kept | null = null;
+  const pools = new Map<string, Kept>();
+  /** What was stored last, with its answers for the genres. */
+  let written: Kept | null = null;
+  /** The answer that the calculation for a genre was made from. */
+  const answerOf = new WeakMap<Recommender, PoolResponse>();
+  const stateKey = () => keyOf(tasteOf(profile!), counted());
+
+  /** The pool that the present state was shown with before; null when there is none. any: also one that is due to be asked for again. */
+  function keptPool(any = false): Kept | null {
+    const key = stateKey();
+    return [pools.get(key), readKept(storage, key)].find((kept) => kept && fits(kept, feedback.removed) && (any || isFresh(kept))) ?? null;
+  }
+
+  /** After a change: goes back to the pool that the state had before, without asking. False when it never had one. */
+  function returnToPool(): boolean {
+    if (opening || !recommender) return false;
+    const kept = keptPool(true);
+    if (!kept || (kept !== current && !install(kept.pool, kept))) return false;
+    cancelPool();
+    problem.close();
+    settle((id) => kept.pool.missing.includes(id));
+    return true;
+  }
+
+  /** Stores the pool on the screen while it belongs to what is saved; one of another state is of no use and names songs that may have been cleared. */
+  function storePool(): void {
+    if (!profile || !current) return;
+    const key = stateKey();
+    if (pending.length || current.key !== key || !fits(current, feedback.removed)) {
+      written = null;
+      dropKept(storage, key);
+      return;
+    }
+    const genres = new Map([...views].map(([genre, view]) => {
+      const answer = answerOf.get(view);
+      return [genre, !answer || answer === current!.pool ? null : answer] as const;
+    }));
+    const same = (other: Kept['genres']) => other.size === genres.size && [...genres].every(([genre, answer]) => other.get(genre) === answer);
+    if (written?.at === current.at && written.key === key && same(written.genres)) return;
+    current = { ...current, genres };
+    pools.set(key, current);
+    written = current;
+    // Another tab that answered for the same state first is right: both show the same after a reload.
+    const other = readKept(storage, key);
+    if (!other || other.at === current.at || !fits(other, feedback.removed) || !isFresh(other)) writeKept(storage, current);
+  }
+
   /** Nothing is on its way after this: no quiet time, no request, and a late answer is ignored. */
   function cancelPool(): void {
     clearTimeout(quiet);
@@ -456,20 +550,39 @@ export function startApp(root: HTMLElement, api: Api): void {
     lookingFor = null;
   }
 
-  /** Asks for a pool for the profile and the history as they are now. An earlier request is cancelled. */
-  async function requestPool(): Promise<Outcome> {
+  /**
+   * The pool for the profile and the history as they are now: the one that this state had before, or else the server is asked.
+   * An earlier request is cancelled. usable: whether one from before is good enough here.
+   */
+  async function requestPool(usable: (kept: Kept) => boolean = () => true): Promise<Outcome> {
     cancelPool();
     const mine = new AbortController();
     request = mine;
     const number = run;
     askedGenre = category;
+    const key = stateKey();
+    const known = () => {
+      const kept = keptPool();
+      return kept && usable(kept) ? { kind: 'ok' as const, pool: kept.pool, kept } : null;
+    };
+    const before = known();
+    if (before) {
+      await tree.calm(); // [hold], see below
+      if (request === mine) request = null;
+      return number === run ? before : { kind: 'stale' };
+    }
     try {
       const removed = feedback.removed.slice(-MAX_FEEDBACK);
       const pool = await api.pool({
         taste: tasteOf(profile!), history: counted(), ...(removed.length > 0 ? { removed } : {}), ...(category ? { genre: category } : {}),
       }, mine.signal);
-      return number === run ? { kind: 'ok', pool } : { kind: 'stale' };
+      // [hold] While the hand is on its way to the next song the graph must not change under it (hand.ts). A press meanwhile makes this answer stale.
+      await tree.calm();
+      if (number !== run) return { kind: 'stale' };
+      // Another tab may have got its answer for the same state meanwhile: then both show that one.
+      return known() ?? { kind: 'ok', pool, kept: { key, at: Date.now(), asked: removed, pool, genres: new Map() } };
     } catch (error) {
+      if (!isAbort(error)) await tree.calm(); // [hold]
       return number !== run || isAbort(error) || leaving ? { kind: 'stale' } : { kind: 'failed', error: toApiError(error) };
     } finally {
       if (request === mine) request = null;
@@ -497,22 +610,33 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   const datasetOf = (pool: PoolResponse) => ({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations });
 
-  /** Makes the pool the one that everything is calculated from. False when it cannot be used. */
-  function install(pool: PoolResponse): boolean {
+  /** Makes the pool the one that everything is calculated from, with the genres that were asked about before. False when it cannot be used. */
+  function install(pool: PoolResponse, kept: Kept): boolean {
     let next: Recommender;
     let view: Recommender | null;
+    const more: [GenreId, PoolResponse | null, Recommender | null][] = [];
     try {
       next = createRecommender(datasetOf(pool));
       view = genreView(pool);
+      for (const [genre, answer] of kept.genres) if (genre !== pool.genre?.id || answer) more.push([genre, answer, answer && genreView(answer)]);
     } catch {
       return false;
     }
     pool.songs.forEach(remember);
+    pool.removed?.forEach(meet);
     heardSongs = new Map([...[...heardSongs].filter(([id]) => counted().includes(id)), ...pool.songs.map((s) => [s.id, s] as const)]);
     recommender = next;
     degraded = pool.degraded;
     views.clear();
     keepView(pool, view ?? next);
+    for (const [genre, answer, its] of more) {
+      if (answer?.genre) keepView(answer, its ?? next);
+      else views.set(genre, next);
+    }
+    current = kept;
+    pools.delete(kept.key);
+    pools.set(kept.key, kept);
+    if (pools.size > POOLS_IN_MEMORY) pools.delete([...pools.keys()][0]!);
     return true;
   }
 
@@ -525,6 +649,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     [...pool.songs, ...pool.genre.songs].forEach(remember);
     if (pool.genre.songs.length) heardSongs = new Map([...heardSongs, ...pool.genre.songs.map((s) => [s.id, s] as const)]);
     views.set(pool.genre.id, view);
+    if (view !== recommender) answerOf.set(view, pool);
   }
 
   /** The first pool, at the start and after another tab signed up. */
@@ -532,15 +657,19 @@ export function startApp(root: HTMLElement, api: Api): void {
     app.hidden = true;
     startup.loading();
     opening = () => void boot(motion, start);
-    const out = await requestPool();
+    let out = await requestPool();
     if (out.kind === 'stale') return;
-    if (out.kind === 'failed' || !install(out.pool)) {
+    // No answer, but this state was shown before: better that than nothing, however old it is.
+    const old = out.kind === 'failed' ? keptPool(true) : null;
+    if (old) out = { kind: 'ok', pool: old.pool, kept: old };
+    if (out.kind === 'failed' || !install(out.pool, out.kept)) {
       startup.failed(out.kind === 'failed' ? out.error : { code: 'bad_response', message: TEXTS.badAnswer });
       return;
     }
     startup.hide();
     opening = null;
-    settle((id) => out.pool.missing.includes(id));
+    const { missing } = out.pool;
+    settle((id) => missing.includes(id));
     enter(motion, start);
     // Nothing is focused on a reload: a ring and a tooltip nobody asked for would be there at once. Tab reaches the graph.
   }
@@ -549,6 +678,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   function showPending(): void {
     tree.pending(new Set(pending.map(({ id }) => id)));
     panel.busy(owed || lookingFor !== null);
+    offers.refresh();
   }
 
   function workingText(): string {
@@ -560,14 +690,14 @@ export function startApp(root: HTMLElement, api: Api): void {
   function settle(isGone: (id: string) => boolean): { kept: string[]; gone: string[] } {
     const gone = pending.filter(({ id }) => isGone(id));
     const kept = pending.filter(({ id }) => !isGone(id));
-    base = kept.reduce((all, { id }) => appendListen(all, id), base);
+    base = arrange([...base, ...kept], () => false).settled;
     for (const { id, wasRemoved } of gone) if (wasRemoved) feedback = removeSong(feedback, id);
     pending = [];
     owed = false;
     if (gone.length) persist();
     working.end();
     showPending();
-    const ids = (list: Press[]) => [...new Set(list.map(({ id }) => id))];
+    const ids = (list: readonly Listen[]) => [...new Set(list.map(({ id }) => id))];
     return { kept: ids(kept), gone: ids(gone) };
   }
 
@@ -587,9 +717,11 @@ export function startApp(root: HTMLElement, api: Api): void {
     const out = await requestPool();
     if (out.kind === 'stale') return;
     if (out.kind === 'failed') return refreshFailed(out.error, keepView);
-    if (!install(out.pool)) return refreshFailed({ code: 'bad_response', message: TEXTS.badAnswer }, keepView);
+    if (!install(out.pool, out.kept)) return refreshFailed({ code: 'bad_response', message: TEXTS.badAnswer }, keepView);
     leaveRewind();
     const { kept, gone } = settle((id) => out.pool.missing.includes(id));
+    // A pool from before may not know the chosen category.
+    if (category && !views.has(category)) queueMicrotask(() => askGenre());
     const several = kept.length + gone.length > 1;
     recalculate();
     if (!kept.length && !gone.length) {
@@ -601,13 +733,12 @@ export function startApp(root: HTMLElement, api: Api): void {
     announce(summary());
     const { links } = recommender;
     const lonely = kept.filter((id) => !links.some((l) => l.a === id || l.b === id));
-    if (lonely.length) {
-      const text = several ? TEXTS.noLinksOf(titles(lonely)) : TEXTS.noLinks;
-      // An undo that is still offered must stay reachable.
-      if (!undo) notice.show(text, TEXTS.close);
-      announce(text);
-    }
-    if (gone.length) showProblem(several ? TEXTS.noInfoOf(titles(gone)) : TEXTS.noInfo, null);
+    // Beside the undo of the press, which must stay reachable.
+    const told = [
+      lonely.length ? (several ? TEXTS.noLinksOf(titles(lonely)) : TEXTS.noLinks) : '',
+      gone.length ? (several ? TEXTS.noInfoOf(titles(gone)) : TEXTS.noInfo) : '',
+    ].filter(Boolean).join(' ');
+    if (told) showProblem(told, null);
   }
 
   /** No new pool: pressed songs that the present pool has count with it, the others are taken back. */
@@ -753,7 +884,8 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** The answer brings a whole pool too, but only the genre takes it: 종합 stays as it was. */
   async function lookForGenre(genre: GenreId): Promise<void> {
-    const answer = requestPool();
+    // More songs are wanted than the pool from before has.
+    const answer = requestPool(() => false);
     lookingFor = genre;
     showPending();
     working.begin(CATEGORY_TEXTS.looking(genreLabel(genre)));
@@ -833,7 +965,8 @@ export function startApp(root: HTMLElement, api: Api): void {
     opening = () => void finishSignup(view, isNew, start);
     view.wait();
     for (;;) {
-      const out = await requestPool();
+      // While songs of the chosen artists are missing the server is asked again and again.
+      const out = await requestPool((kept) => !kept.pool.pendingArtists.length);
       if (out.kind === 'stale' || number !== signupRun) return;
       if (out.kind === 'failed') return view.fail(out.error.message, () => void finishSignup(view, isNew, start));
       if (out.pool.pendingArtists.length && Date.now() - began < ARTISTS_WAIT_MS) {
@@ -841,7 +974,7 @@ export function startApp(root: HTMLElement, api: Api): void {
         if (number !== signupRun) return;
         continue;
       }
-      if (!install(out.pool)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew, start));
+      if (!install(out.pool, out.kept)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew, start));
       const lost = out.pool.pendingArtists.map((id) => profile?.artistNames[id]).filter((name): name is string => !!name);
       const { kept, gone } = settle((id) => out.pool.missing.includes(id));
       closeSignup();
@@ -912,11 +1045,12 @@ export function startApp(root: HTMLElement, api: Api): void {
     owed = false;
     working.end();
     showPending();
-    hideNotice();
+    offers.clear();
     problem.close();
     startup.hide();
     menu.close();
     dialog.close();
+    clearDialog.close();
     connect.close(false);
     platforms.close(false);
     recapView.close(false);
@@ -930,6 +1064,9 @@ export function startApp(root: HTMLElement, api: Api): void {
     settings = { ...DEFAULT_SETTINGS };
     results = null;
     recommender = null;
+    current = written = null;
+    pools.clear();
+    dropKept(storage);
     category = null;
     views.clear();
     heardSongs = new Map();
@@ -948,8 +1085,12 @@ export function startApp(root: HTMLElement, api: Api): void {
       showMe();
       bringPanel();
     } else if (look === 'rec' && isRecommended(id)) {
-      showDetails(id);
+      showSong(id);
       tree.flow(id);
+      bringPanel();
+    } else if (basis().includes(id)) {
+      // A black song: what was listened to, and the way to take it back or to listen again.
+      showSong(id);
       bringPanel();
     } else listen(id);
   }
@@ -957,7 +1098,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** Adds a press to the listens. False when it changes nothing: the song is the latest one (pressed or imported), or is waiting for its pool already. */
   function record(id: string): boolean {
     if (counted().at(-1) === id || pending.some((p) => p.id === id)) return false;
-    pending = [...pending, { id, wasRemoved: feedback.removed.includes(id) }];
+    pending = [...pending, listenTo(id, feedback.removed.includes(id))];
     // Listening to a song that was taken out of the recommendations is a change of mind.
     feedback = restoreSong(feedback, id);
     return true;
@@ -974,21 +1115,80 @@ export function startApp(root: HTMLElement, api: Api): void {
     page = 'list';
     selected = null;
     problem.close();
-    if (!undo) hideNotice();
+    const mine = pending.at(-1)!;
+    // Before saving: a browser that refuses to save says so on top of it.
+    offers.add(TEXTS.recorded(song(id).title), () => takeBack(mine), { valid: () => pending.includes(mine) || base.includes(mine), waits: true });
     persist();
     render(null);
     showPending();
     working.update(workingText());
-    announce(`들은 곡으로 기록했어요: ${songName(id)}.${pending.length > 1 ? ` ${TEXTS.recordedMore(pending.length)}` : ''}`);
+    announce(`들은 곡으로 기록했어요: ${songName(id)}. 지금 되돌릴 수 있어요.${pending.length > 1 ? ` ${TEXTS.recordedMore(pending.length)}` : ''}`);
     quiet = setTimeout(() => void refresh(), PRESS_QUIET_MS);
   }
 
-  function showDetails(id: string): void {
+  /** The page of any song, by the name it is known with (`meet`): why it is recommended, or what it is and whether it was listened to. */
+  function showSong(id: string): void {
+    backToNow();
     page = 'song';
     selected = id;
+    asReason = isRecommended(id);
     render(null);
     const rank = shown()?.recommendations.find((r) => r.id === id)?.rank;
-    announce(`${rank}위 점수 내역을 보여줘요: ${songName(id)}`);
+    announce(rank ? `${rank}위 점수 내역을 보여줘요: ${songName(id)}` : `노래 화면을 보여줘요: ${songName(id)}`);
+  }
+
+  function heardOf(id: string): Heard {
+    const latest = counted().at(-1) === id;
+    return {
+      times: recorded().filter((other) => other === id).length,
+      imported: link?.listens.filter((listen) => listen.id === id).length ?? 0,
+      latest,
+      // Like record(): a song that waits for its pool is recorded already.
+      again: !latest && !pending.some((p) => p.id === id),
+    };
+  }
+
+  /** 되돌리기 after a press: only this one listen goes. */
+  function takeBack(listen: Listen): void {
+    changeListens(without(listens(), listen), listen.wasRemoved ? removeSong(feedback, listen.id) : feedback);
+    announce(`${TEXTS.takenBack(song(listen.id).title)} ${summary()}`);
+  }
+
+  /** 기록에서 빼기: every listen to the song that was made in this app. Imported ones are not touched. */
+  function takeOut(id: string): void {
+    const times = recorded().filter((other) => other === id).length;
+    if (!profile || !recommender || rewind.on || !times) return;
+    const before = listens();
+    const after = withoutSong(before, id);
+    // A listen had brought the song back into the recommendations; without it the song is out again.
+    const outAgain = !feedback.removed.includes(id) && [...base, ...pending].some((l) => l.id === id && l.wasRemoved);
+    const { title } = song(id);
+    offerUndo(TEXTS.takenOut(title, times), () => {
+      changeListens(putBack(listens(), before, after), outAgain ? restoreSong(feedback, id) : feedback);
+      if (page === 'song' && selected === id) panel.focus();
+      announce(`${TEXTS.putBack(title)} ${summary()}`);
+    }, { waits: true });
+    changeListens(after, outAgain ? removeSong(feedback, id) : feedback);
+    panel.focus();
+    announce(`${TEXTS.takenOut(title, times)} 지금 되돌릴 수 있어요. ${summary()}`);
+  }
+
+  /** After listens were taken away or put back: everything follows at once, with the pool that this state had before, or with the songs that are here until a new one comes. */
+  function changeListens(next: Listens, nextFeedback: Feedback): void {
+    leaveRewind();
+    setListens(next);
+    feedback = nextFeedback;
+    problem.close();
+    persist();
+    const back = returnToPool();
+    recalculate();
+    render('adjust', true);
+    if (back) return askGenre();
+    cancelPool();
+    owed = true;
+    showPending();
+    working.update(workingText());
+    quiet = setTimeout(() => void refresh('zoom'), PRESS_QUIET_MS);
   }
 
   function showList(): void {
@@ -1008,6 +1208,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     formula = next;
     selected = id;
     page = id === null ? 'list' : 'song';
+    asReason = id !== null;
     render('adjust');
     announce(`${next === 'new' ? '새 공식' : '옛 공식'} 그래프를 보여줘요. ${summary()}`);
   }
@@ -1019,13 +1220,16 @@ export function startApp(root: HTMLElement, api: Api): void {
     if (top > 0) window.scrollBy({ top, behavior: isStill() ? 'auto' : 'smooth' });
   }
 
-  let undo: { timer: ReturnType<typeof setTimeout> } | null = null;
+  /** A notice with 되돌리기 that goes away after five seconds. The caller announces it. how: see offers.ts. */
+  function offerUndo(message: string, onUndo: () => void, how?: { valid?: () => boolean; waits?: boolean }): void {
+    offers.add(message, onUndo, how);
+  }
 
-  /** A notice with 되돌리기 that goes away after five seconds. */
-  function offerUndo(message: string, onUndo: () => void): void {
-    if (undo) clearTimeout(undo.timer);
-    undo = { timer: setTimeout(hideNotice, UNDO_MS) };
-    showNotice(message, TEXTS.undo, onUndo);
+  /** 기록 지우기: asks first. With nothing to clear it says so at once. */
+  function askClear(): void {
+    const now = { heard: recorded().length > 0, imported: (link?.listens.length ?? 0) > 0, adjusted: hasFeedback(feedback) };
+    if (now.heard || now.imported || now.adjusted) clearDialog.open(now);
+    else clearHistory();
   }
 
   /** Clears the listens and the adjustments of the recommendations together: both are a fresh start. */
@@ -1034,12 +1238,13 @@ export function startApp(root: HTMLElement, api: Api): void {
     const adjusted = hasFeedback(feedback);
     const imported = (link?.listens.length ?? 0) > 0;
     if (!recorded().length && !adjusted && !imported) return showNotice('지울 기록이 없어요.', '닫기');
-    const before = { base, pending, feedback, link };
+    const before = { listens: listens(), feedback, link };
     feedback = NO_FEEDBACK;
     // The connection stays; only its imported listens go, like the listens pressed here.
     if (link) link = emptied(link);
     forgetPlatformRecap();
-    setHistory([], []);
+    const after: Listens = { settled: [], waiting: [] };
+    setHistory(after);
     offerUndo(adjusted ? TEXTS.clearedAll : TEXTS.cleared, () => {
       // Songs picked and adjustments made after the reset stay, on top of the restored ones.
       feedback = {
@@ -1049,8 +1254,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       // The imported listens come back only while the same account is still connected.
       if (link && before.link && link.platform === before.link.platform && link.user === before.link.user) link = before.link;
       // Songs that were still waiting when the history was cleared wait again, and all later ones with them: their order stays.
-      if (before.pending.length) setHistory(before.base, [...before.pending, ...base.map((id) => ({ id, wasRemoved: false })), ...pending]);
-      else setHistory(base.reduce(appendListen, before.base), pending);
+      setHistory(putBack(listens(), before.listens, after));
       announce(`기록을 되돌렸어요. ${summary()}`);
     });
     announce(`${adjusted ? TEXTS.clearedAll : TEXTS.cleared} 5초 안에 되돌릴 수 있어요.`);
@@ -1103,19 +1307,39 @@ export function startApp(root: HTMLElement, api: Api): void {
       askGenre();
       panel.focusTool(id, 'remove');
       announce(`${TEXTS.restored(song(id).title)} ${summary()}`);
-    });
+      // Listened to, or brought back in the list of the removed songs: nothing to take back any more.
+    }, { valid: () => feedback.removed.includes(id) });
     announce(`${TEXTS.removed(song(id).title)} 5초 안에 되돌릴 수 있어요. ${summary()}`);
   }
 
-  function setHistory(nextBase: string[], nextPending: Press[]): void {
+  /** Songs of a genre that were asked for while this one was out came without it: they are asked for again when needed. */
+  function dropViewsWithout(id: string): void {
+    for (const [genre, view] of views) if (!view.songs.has(id)) views.delete(genre);
+  }
+
+  /** 다시 추천받기 in the list of the removed songs. A song that is not among the songs here any more comes with a new pool. */
+  function bringBack(id: string): void {
+    if (rewind.on || !feedback.removed.includes(id)) return;
+    const at = removedSongs.indexOf(id);
+    const here = recommender?.songs.has(id) ?? false;
+    if (here) dropViewsWithout(id);
+    adjust(restoreSong(feedback, id));
+    if (!removedSongs.focus(at)) panel.focus();
+    if (here) askGenre();
+    else void refresh(true);
+    announce(`${TEXTS.restored(song(id).title)} ${summary()}`);
+  }
+
+  function setHistory(next: Listens): void {
     leaveRewind();
-    base = nextBase;
-    pending = nextPending;
+    setListens(next);
     resetView();
     persist();
+    const back = returnToPool();
     recalculate();
     render('adjust');
-    void refresh();
+    if (back) askGenre();
+    else void refresh();
   }
 
   /** After an import or a disconnect: the listens that count changed, so the results and the pool follow. */
@@ -1133,9 +1357,11 @@ export function startApp(root: HTMLElement, api: Api): void {
     }
     // Songs that are still waiting go on waiting; the new request covers them.
     resetView();
+    const back = returnToPool();
     recalculate();
     render('adjust');
-    void refresh();
+    if (back) askGenre();
+    else void refresh();
   }
 
   function resetView(): void {
@@ -1161,8 +1387,8 @@ export function startApp(root: HTMLElement, api: Api): void {
     results = { new: from.recommend(profile, seen(), settings, feedback, ...(category ? [category] : [])), old: compare ? recommender.recommendOld(seen(), feedback) : null };
     // Counted like the genres of the recap. Songs that still wait for their pool count when it has come, like everywhere else.
     bar.update(topCategories(listenRecap(basis(), heardSongs).genres.map((g) => g.key as GenreId), profile.genres, category), category);
-    // The details always belong to a song that is red right now.
-    if (selected !== null && !isRecommended(selected)) {
+    // The reasons always belong to a song that is red right now.
+    if (selected !== null && asReason && !isRecommended(selected)) {
       selected = null;
       page = 'list';
     }
@@ -1177,9 +1403,10 @@ export function startApp(root: HTMLElement, api: Api): void {
     connect.refresh();
     showPlatformInMenu(menu.el, profile.platform);
     panel.update({
-      page, profile, history: seen(), compare, formula, results, selected, settings, degraded, category: category && genreLabel(category),
+      page, profile, history: seen(), listens: rewind.on ? rewind.at : counted().length, compare, formula, results, selected, heard: selected === null ? null : heardOf(selected), settings, degraded, category: category && genreLabel(category),
       rewound: rewind.on ? REWIND_TEXTS.panel(rewind.at) : null,
     });
+    removedSongs.update(feedback.removed, rewind.on);
     rewind.available(basis().length > 0);
     bar.reveal(category);
     tree.select(selected);
@@ -1189,6 +1416,8 @@ export function startApp(root: HTMLElement, api: Api): void {
     if (recommender && !rewind.on) finalPick.updateTaste(genreShares(profile, recommender.songs, basis(), settings, results.new.tasteWeight));
     paintBar(panel.player?.now ?? null);
     recapView.refresh();
+    offers.refresh();
+    storePool();
     if (motion === null) return;
     if (keepView === false) byArea = false;
     const size = viewport();
@@ -1285,7 +1514,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function showNotice(message: string, action: string, onAction: (() => void) | null = null): void {
-    notice.show(message, action, onAction);
+    offers.message(message, action, onAction);
     announce(message);
   }
 
@@ -1296,8 +1525,6 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function hideNotice(): void {
-    if (undo) clearTimeout(undo.timer);
-    undo = null;
     // On a phone the menu is at the top of the page: the page stays where the person is.
     if (notice.close() && !app.hidden) menu.toggle.focus({ preventScroll: true });
   }
@@ -1323,10 +1550,15 @@ export function startApp(root: HTMLElement, api: Api): void {
     }
     const isFirst = profile === null;
     const changed = isFirst || JSON.stringify([tasteOf(profile!), counted()]) !== JSON.stringify([tasteOf(latest.profile), listensOf(latest.history, latest.link)]);
+    // A song that was taken out there and has no name here, or was brought back there and is not in the pool here: the server knows.
+    const mine = feedback.removed;
+    const unknown = latest.feedback.removed.some((id) => !mine.includes(id) && !known.has(id))
+      || mine.some((id) => !latest.feedback.removed.includes(id) && !recommender?.songs.has(id));
     ({ profile, settings, feedback } = latest);
     if (link?.user !== latest.link?.user) platformRecap?.forget();
     link = latest.link ?? null;
-    adoptHistory(latest.history);
+    // What this tab still waits for goes on waiting as long as it is in there, and so does everything after it.
+    setListens(adopt(listens(), latest.history));
     if (isFirst) {
       closeSignup();
       void boot('none', null);
@@ -1334,27 +1566,14 @@ export function startApp(root: HTMLElement, api: Api): void {
     }
     leaveRewind();
     // Questions that are open here stay open; their answers replace only the profile.
+    const back = changed && returnToPool();
     recalculate();
     render('adjust');
-    if (changed) void refresh();
+    if (back) askGenre();
+    else if (changed) void refresh();
+    else if (unknown) void refresh(true);
     else showPending();
   });
-
-  /**
-   * Takes over the listens of another tab. What this tab still waits for goes on waiting as long as it is in there,
-   * and so does everything after it; a song that is not there any more was cleared or taken back.
-   */
-  function adoptHistory(history: string[]): void {
-    const mine = recorded();
-    const settled = mine.slice(0, Math.max(0, mine.length - pending.length));
-    const times = (list: string[], id: string) => list.filter((other) => other === id).length;
-    // An earlier listen to the same song is not the one that waits.
-    const places = pending.filter(({ id }) => times(history, id) > times(settled, id)).map(({ id }) => history.lastIndexOf(id));
-    const from = Math.min(history.length, ...places);
-    const waiting = pending;
-    base = history.slice(0, from);
-    pending = history.slice(from).map((id) => waiting.find((p) => p.id === id) ?? { id, wasRemoved: false });
-  }
 
   function showBlocked(): void {
     showNotice('이 브라우저에서는 저장할 수 없어요. 새로고침하면 처음부터 시작해요.', '닫기');

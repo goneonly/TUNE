@@ -213,7 +213,7 @@ describe('listening (design doc 7.2)', () => {
     input.value = '새 노래';
     input.dispatchEvent(new Event('input'));
     await wait(100);
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    $('.search-heard').click();
     await settle();
     expect(stored().history).toEqual([NEW]);
     expect(api.of('pool').at(-1)!.args[0]).toMatchObject({ history: [NEW] });
@@ -230,10 +230,12 @@ describe('listening (design doc 7.2)', () => {
     };
     await startSignedUp([], true, api);
     await tapSong(S.s07);
-    expect($('.notice').hidden).toBe(true);
+    expect(problem().hidden).toBe(true);
     await tapSong(lonely);
-    expect($('.notice').hidden).toBe(false);
-    expect($('.notice').textContent).toContain(TEXTS.noLinks);
+    // Beside the undo of the press, not over it.
+    expect(byText(TEXTS.undo)).toBeDefined();
+    expect(problem().hidden).toBe(false);
+    expect(problem().textContent).toContain(TEXTS.noLinks);
     expect(TEXTS.noLinks).toBe('이 노래는 아직 이어지는 데이터가 없어요. 다른 노래를 더 들으면 추천에 반영돼요.');
   });
 });
@@ -271,7 +273,7 @@ describe('when the server fails (design doc 7.3)', () => {
     input.value = '새 노래';
     input.dispatchEvent(new Event('input'));
     await wait(100);
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    $('.search-heard').click();
     expect(stored().history).toEqual([S.s05, NEW]);
     await settle();
     api.open('pool')[0]!.reject(offline);
@@ -340,21 +342,28 @@ async function click(el: HTMLElement) {
 }
 
 describe('other reasons to ask again', () => {
-  it('clearing the history, and undoing it, ask for a new pool; a failure then keeps the undo', async () => {
+  it('clearing the history asks for a new pool, undoing it brings the earlier one back; a failure keeps the undo', async () => {
     vi.useFakeTimers();
     const api = await startSignedUp([S.s06]);
     $('.avatar').click();
+    byText('기록 지우기').click();
     await click(byText('기록 지우기'));
     expect(api.of('pool')).toHaveLength(2);
     expect(api.of('pool')[1]!.args[0]).toMatchObject({ history: [] });
     expect(stored().history).toEqual([]);
     expect($('.notice').hidden).toBe(false);
     await click(byText('되돌리기'));
-    expect(api.of('pool')).toHaveLength(3);
-    expect(api.of('pool')[2]!.args[0]).toMatchObject({ history: [S.s06] });
+    expect(api.of('pool')).toHaveLength(2);
+    expect(stored().history).toEqual([S.s06]);
     // A failing pool after clearing leaves the undo notice alone.
+    press(card(S.s07));
+    await settle();
+    await click(byText(TEXTS.undo));
+    localStorage.removeItem('tune:pool');
+    await start(true, api);
     api.handlers.pool = () => { throw offline; };
     $('.avatar').click();
+    byText('기록 지우기').click();
     await click(byText('기록 지우기'));
     expect($('.notice').textContent).toContain('기록을 지웠어요.');
     expect(problem().hidden).toBe(false);

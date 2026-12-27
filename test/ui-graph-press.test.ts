@@ -81,6 +81,8 @@ function spotIn(genre: GenreId): [number, number] {
   const { x, y, k } = zoomOf();
   const songs = all('.card').map((c) => place(c));
   const names = all('.genre-label').map((n) => place(n));
+  // Beside the name of a song a press counts for no area either.
+  const titles = all('.label').filter((n) => n.getAttribute('display') !== 'none' && n.childNodes.length).map((n) => place(n));
   const circles = all('.genre-group').flatMap((g) => [...g.children].map((c) => ({
     genre: g.dataset.genre ?? g.getAttribute('data-genre'), cx: Number(c.getAttribute('cx')), cy: Number(c.getAttribute('cy')), r: Number(c.getAttribute('r')),
   })));
@@ -93,6 +95,7 @@ function spotIn(genre: GenreId): [number, number] {
       const [sx, sy] = [x + k * px, y + k * py];
       if (nearest?.genre !== genre || sx < 0 || sy < 0 || sx > 904 || sy > 687) continue;
       if (songs.some(([qx, qy]) => Math.hypot(qx - sx, qy - sy) < 40) || names.some(([qx, qy]) => Math.hypot(x + k * qx - sx, y + k * qy - sy) < 30)) continue;
+      if (titles.some(([qx, qy]) => Math.abs(qx - sx) < 60 && Math.abs(qy - sy) < 28)) continue;
       return [sx, sy];
     }
   }

@@ -111,14 +111,21 @@ function poolResponse(value: unknown): PoolResponse {
   if (!isObject(value) || !isList(value.songs, isSong) || !isList(value.edges, isEdge) || !isObject(value.listenCounts)
     || !Object.values(value.listenCounts).every(isNumber) || !isList(value.missing, isString)
     || !isList(value.pendingArtists, isString) || typeof value.degraded !== 'boolean'
-    || (value.relations !== undefined && !isList(value.relations, isRelation))) throw bad();
+    || (value.relations !== undefined && !isList(value.relations, isRelation))
+    || (value.removed !== undefined && !isList(value.removed, isSongBrief))) throw bad();
   return {
     songs: value.songs, edges: value.edges,
     ...(value.relations !== undefined ? { relations: value.relations as Relation[] } : {}),
     listenCounts: value.listenCounts as Record<string, number>,
     missing: value.missing, pendingArtists: value.pendingArtists, degraded: value.degraded,
+    ...(value.removed !== undefined ? { removed: value.removed } : {}),
     ...(value.genre !== undefined ? { genre: genreSongs(value.genre) } : {}),
   };
+}
+
+/** A stored pool (pool-store.ts) with the right shape; null otherwise. */
+export function readPool(value: unknown): PoolResponse | null {
+  try { return poolResponse(value); } catch { return null; }
 }
 
 /** Only https addresses count; anything else becomes null, so the screen never plays an unexpected address. */

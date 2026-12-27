@@ -64,7 +64,7 @@ export function arrangeLabels(spots: readonly Spot[], view: Size): Map<string, P
   const sizes = new Map<string, Size>(spots.map((s) => [s.node.id, s]));
   const taken: Box[] = spots.map(box);
   const links = spots.flatMap(({ node }) => (node.parent === null ? [] : [[node.parent, node.id] as const]));
-  const importance = ({ node }: Spot) => (node.latest ? 0 : node.rank ?? (node.taste ? 6 : node.onPath ? 7 : node.heard ? 8 : 9));
+  const importance = ({ node }: Spot) => (node.latest ? 0 : node.rank ?? (node.recent ? 5 + node.recent / 10 : node.taste ? 6 : node.onPath ? 7 : node.heard ? 8 : 9));
   const wanted = spots.filter((s) => s.label).sort((a, b) => importance(a) - importance(b));
 
   const place = (turn: readonly Spot[], major: boolean): void => {
@@ -103,8 +103,38 @@ export function arrangeLabels(spots: readonly Spot[], view: Size): Map<string, P
   }
   majors.forEach(again);
   for (const { node, width, height } of spots) sizes.set(node.id, { width, height });
-  place(wanted.filter((s) => !isMajor(s.node)), false);
+  place(wanted.filter((s) => !isMajor(s.node) && s.node.recent), false);
+  // The songs listened to lately come before the other minor ones, with a cut name if need be: they lead to 기록에서 빼기.
+  for (const spot of wanted.filter((s) => !isMajor(s.node) && s.node.recent)) {
+    const whole = spot.label!;
+    for (const label of spot.shorter ?? []) {
+      if (offsets.has(spot.node.id)) break;
+      if (label.width >= spot.label!.width) continue;
+      spot.label = label;
+      place([spot], false);
+    }
+    if (!offsets.has(spot.node.id)) spot.label = whole;
+  }
+  place(wanted.filter((s) => !isMajor(s.node) && !s.node.recent), false);
   return offsets;
+}
+
+/** `room`: this much further out; below 0 further in. */
+export const isIn = (b: Box | null, x: number, y: number, room = 0): boolean =>
+  b !== null && x >= b.left - room && x <= b.right + room && y >= b.top - room && y <= b.bottom + room;
+
+/** The letters of a name keep about this far from the edge of its box, in px. */
+const LETTERS = 3;
+
+/**
+ * The song whose name is at a place on the screen. A name wins over the songs it covers; a song whose middle the letters leave free is
+ * seen beside them, and there it is pressed itself.
+ */
+export function named<T extends Point & { half: number; name: Box | null }>(all: readonly T[], x: number, y: number): T | null {
+  const one = all.find((each) => isIn(each.name, x, y));
+  if (!one) return null;
+  const isFree = (each: T) => each !== one && Math.hypot(x - each.x, y - each.y) <= each.half + 1 && !isIn(one.name, each.x, each.y, -LETTERS);
+  return all.some(isFree) ? null : one;
 }
 
 interface Box { left: number; right: number; top: number; bottom: number }

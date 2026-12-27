@@ -102,13 +102,14 @@ export function createMenu(items: readonly MenuItem[], more: MenuPage) {
   };
 }
 
-/** Asks before everything is deleted. Escape and 취소 change nothing. */
-export function createDeleteDialog(onDelete: () => void) {
+/** A question before something is deleted. `key` begins the ids of its texts. Escape and 취소 change nothing. */
+function createQuestion(key: string, title: string, yes: string, onYes: () => void) {
+  const text = h('p', { id: `${key}-text` });
   const cancel = h('button', { type: 'button', class: 'secondary' }, '취소');
-  const confirm = h('button', { type: 'button', class: 'primary' }, '삭제');
-  const el = h('dialog', { class: 'dialog', 'aria-labelledby': 'delete-title', 'aria-describedby': 'delete-text' },
-    h('h2', { id: 'delete-title' }, '프로필을 삭제할까요?'),
-    h('p', { id: 'delete-text' }, '이름, 취향, 들은 기록(가져온 기록 포함), 연동한 사용자 이름, 계산 조절 값이 모두 지워지고 되돌릴 수 없어요.'),
+  const confirm = h('button', { type: 'button', class: 'primary' }, yes);
+  const el = h('dialog', { class: 'dialog', 'aria-labelledby': `${key}-title`, 'aria-describedby': `${key}-text` },
+    h('h2', { id: `${key}-title` }, title),
+    text,
     h('div', { class: 'dialog-buttons' }, cancel, confirm));
   const close = () => {
     if (typeof el.close === 'function') el.close();
@@ -117,15 +118,50 @@ export function createDeleteDialog(onDelete: () => void) {
   cancel.addEventListener('click', close);
   confirm.addEventListener('click', () => {
     close();
-    onDelete();
+    onYes();
   });
   return {
     el,
     close,
-    open(): void {
+    open(what: string): void {
+      text.textContent = what;
       if (typeof el.showModal === 'function') el.showModal();
       else el.setAttribute('open', '');
       cancel.focus();
+    },
+  };
+}
+
+/** Asks before everything is deleted. */
+export function createDeleteDialog(onDelete: () => void) {
+  const { el, close, open } = createQuestion('delete', '프로필을 삭제할까요?', '삭제', onDelete);
+  return {
+    el, close,
+    open: () => open('이름, 취향, 들은 기록(가져온 기록 포함), 연동한 사용자 이름, 계산 조절 값이 모두 지워지고 되돌릴 수 없어요.'),
+  };
+}
+
+/** What 기록 지우기 would take away right now. */
+export interface Clearable { heard: boolean; imported: boolean; adjusted: boolean }
+
+/** Asks before the listens and the adjustments are cleared. A press beside the window is a 취소 too. */
+export function createClearDialog(returnTo: () => HTMLElement, onClear: () => void) {
+  const { el, close, open } = createQuestion('clear', '기록을 지울까요?', '기록 지우기', onClear);
+  // The browser gives the focus back by itself, but not in every one after a press beside the window.
+  el.addEventListener('close', () => returnTo().focus({ preventScroll: true }));
+  let outside = false;
+  const isOutside = (e: MouseEvent) => {
+    const box = el.getBoundingClientRect();
+    return e.target === el && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+  };
+  // Pressed and let go outside: selecting text out of the window does not close it.
+  el.addEventListener('pointerdown', (e) => { outside = isOutside(e); });
+  el.addEventListener('click', (e) => { if (outside && isOutside(e)) close(); });
+  return {
+    el, close,
+    open({ heard, imported, adjusted }: Clearable): void {
+      const parts = [heard && '들은 기록', imported && '연동해서 가져온 기록', adjusted && '순위 조정과 뺀 곡'].filter(Boolean);
+      open(`지워지는 것: ${parts.join(', ')}. 이름, 취향, ${imported ? '플랫폼 연결, ' : ''}계산 조절 값은 그대로 남아요. 지운 뒤 5초 동안 되돌릴 수 있어요.`);
     },
   };
 }

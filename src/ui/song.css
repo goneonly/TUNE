@@ -1,0 +1,8 @@
+/* The page of one song: what was listened to, and the way back (panel.ts). */
+
+.song-heard { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; margin: 16px 0; padding: 8px 8px 8px 16px; background: var(--fill); border-radius: 12px; }
+.listen:not([hidden]) + .song-heard { margin-top: -4px; }
+.song-heard[hidden] { display: none; }
+.song-heard .times { min-height: 32px; font-size: 15px; line-height: 32px; }
+.song-heard .take-out { min-height: 44px; padding: 0 12px; font-weight: 600; }
+.song-heard .note { flex-basis: 100%; padding: 0 8px 4px 0; }
