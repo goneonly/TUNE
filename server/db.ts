@@ -485,6 +485,9 @@ export function openDb(path = ':memory:') {
     /** Songs whose title is exactly this (plain text), most listened first. */
     songsTitled: (title: string, limit: number) => (title === '' ? [] : all<SongRow>(
       `SELECT * FROM songs WHERE meta_missing = 0 AND search LIKE ? ESCAPE '\\' ORDER BY COALESCE(listens, 0) DESC, id LIMIT ?`, `${escapeLike(title)} %`, limit)),
+    /** The most listened songs with a title in Latin letters, to be compared by their sound (search-sound.ts). */
+    latinTitles: (limit: number) => all<Pick<SongRow, 'id' | 'title' | 'listens'>>(
+      `SELECT id, title, listens FROM songs WHERE meta_missing = 0 AND title GLOB '*[A-Za-z]*' ORDER BY COALESCE(listens, 0) DESC, id LIMIT ?`, limit),
     /** Artists whose name is exactly this (plain text). */
     artistsNamed: (name: string) => (name === '' ? [] : all<ArtistRow & { listens: number }>(
       `SELECT a.*, (SELECT COALESCE(SUM(s.listens), 0) FROM song_artists sa JOIN songs s ON s.id = sa.song_id WHERE sa.artist_id = a.id) AS listens

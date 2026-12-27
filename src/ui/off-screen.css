@@ -1,0 +1,9 @@
+/* Marks for recommendations outside the view (off-screen.ts). The layer lets presses through to the graph; only the marks take them. */
+.off-screen { position: absolute; inset: 0; pointer-events: none; }
+/* 40 px to press, 26 px to see. */
+.off-screen button { position: absolute; top: -20px; left: -20px; width: 40px; height: 40px; padding: 0; pointer-events: auto; }
+.off-rank { position: absolute; inset: 7px; color: #fff; background: var(--accent-strong); border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 5px rgb(0 0 0 / 28%); font-size: 12px; font-weight: 700; line-height: 22px; text-align: center; }
+/* The arrow head looks out from behind the circle, towards the song. */
+.off-arrow { position: absolute; inset: 0; }
+.off-arrow::after { position: absolute; top: 50%; right: 1px; border: 5px solid transparent; border-left-color: var(--accent-strong); border-right-width: 0; content: ""; transform: translateY(-50%); }
+.off-screen button:hover .off-rank { background: #c20c22; }

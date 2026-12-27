@@ -12,6 +12,7 @@ import { fitName } from './text';
 import type { GenreGroup } from '../core/groups';
 import type { GenreId } from '../core/types';
 import { createGroupLayer } from './groups';
+import { createOffScreen } from './off-screen';
 import { createFocusLinks } from './focus-links';
 import { createFlow, type Spot } from './flow';
 import { createRipple } from './ripple';
@@ -101,6 +102,8 @@ const PRESS_SLOP = { mouse: 5, touch: 10 };
 /** A second press this soon and this close to the first is the other half of a double click. */
 const DOUBLE_CLICK_MS = 500;
 const DOUBLE_CLICK_SLOP = 24;
+/** Two taps of a finger this far apart, on two different songs, are two presses although they lie within that distance. */
+const NEXT_TAP_SLOP = 12;
 const NEXT_SONG_SLOP = 8;
 /** The songs are small, so a press or a pointer this close to one, in px, belongs to it. */
 const REACH = 12;
@@ -178,7 +181,16 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   /** 취향 되감기 (rewind.ts): the songs and the areas can be looked at, but not pressed. */
   let locked = false;
   const tooltip = h('div', { class: 'tooltip', 'aria-hidden': 'true', hidden: true });
-  const frame = h('div', { class: 'tree-frame' }, canvas, tooltip);
+  // Marks at the edge for recommendations outside the view. A view that follows the mouse brings the songs by itself, and the marks would only flicker.
+  const offScreen = createOffScreen({
+    songs: () => ((follow && !isNarrow()) || clock || view.k <= 1 ? [] : scene.nodes.flatMap((n) => (n.role === 'rec' ? [{ id: n.id, rank: n.rank!, title: song(n.id).title }] : []))),
+    spotOf, view: () => scene, corner: () => (isNarrow() ? null : { width: 134, height: 82 }),
+    onPress: (id) => {
+      const node = scene.nodes.find((n) => n.id === id);
+      if (node) centre(node);
+    },
+  });
+  const frame = h('div', { class: 'tree-frame' }, canvas, offScreen.el, tooltip);
 
   const cards = new Map<string, Card>();
   let edges: Edge[] = [];
@@ -414,6 +426,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     flow.follow();
     effect.follow();
     ripple.follow();
+    offScreen.follow();
     // The names of the lens lie beside songs that have just moved.
     showNames();
   }
@@ -477,7 +490,8 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     const { width, height } = next;
     setAttrs(canvas, { width, height, role: 'tree', 'aria-label': '추천 그래프. 방향키로 이동하고 Enter로 누릅니다.' });
     zoomer.extent([[0, 0], [width, height]]).translateExtent([[0, 0], [width, height]]);
-    if (keepView === 'zoom') keepZoom();
+    // '전체 보기' is a wish that no change of the graph ends: only another view, or a graph that grows for the first time.
+    if (keepView === 'zoom' || (!keepView && old && motion !== 'grow' && (wish.follow ? followK : wish.k) === 1)) keepZoom();
     else if (!keepView) resetView();
 
     const nodes = new Map(next.nodes.map((n) => [n.id, n]));
@@ -887,6 +901,14 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     surface.interrupt().call(zoomer.translateBy, dx / view.k, dy / view.k);
   }
 
+  /** Glides to a song without changing the ratio, as if the person had dragged it into the middle. */
+  function centre(node: SceneNode): void {
+    follow = false;
+    goal = view.k;
+    wish = { follow, k: goal };
+    moveView().call(zoomer.translateTo, node.x, node.y);
+  }
+
   // ---- Focus and keyboard -----------------------------------------------
 
   function focusedKey(): string | null {
@@ -1065,14 +1087,17 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   // The screen can change between the two halves of a double click (a new tree, a closed notice or
   // search list), so the second half must not count for whatever is under the pointer by then.
   // While the graph has not changed since the first half, a mouse press a little further on is aimed at another song.
-  let last = { time: -Infinity, x: 0, y: 0, scene: -1 };
+  let last: { time: number; x: number; y: number; scene: number; card: Card | null } = { time: -Infinity, x: 0, y: 0, scene: -1, card: null };
   let repeated = false;
   window.addEventListener('pointerdown', (e) => {
     const time = performance.now();
     const onGraph = e.target instanceof Node && canvas.contains(e.target);
-    const slop = onGraph && e.pointerType === 'mouse' && last.scene === scenes ? NEXT_SONG_SLOP : DOUBLE_CLICK_SLOP;
+    const card = onGraph && e.pointerType === 'touch' ? cardAt(e) : null;
+    const same = onGraph && last.scene === scenes;
+    const slop = same && e.pointerType === 'mouse' ? NEXT_SONG_SLOP
+      : same && e.pointerType === 'touch' && card && last.card && card !== last.card ? NEXT_TAP_SLOP : DOUBLE_CLICK_SLOP;
     repeated = time - last.time < DOUBLE_CLICK_MS && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= slop;
-    last = { time, x: e.clientX, y: e.clientY, scene: onGraph ? scenes : -1 };
+    last = { time, x: e.clientX, y: e.clientY, scene: onGraph ? scenes : -1, card };
   }, { capture: true });
 
   /**

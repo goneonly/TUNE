@@ -71,7 +71,7 @@ describe('the recap without a platform', () => {
     await menu(RECAP_TEXTS.menu);
     expect(lead()).toBe(RECAP_TEXTS.lead(1));
     expect($('.rc-periods').hidden).toBe(true);
-    expect($('.rc-origin').hidden).toBe(true);
+    expect($('.rc-source').hidden).toBe(true);
     expect(asks).toHaveLength(0);
   });
 });

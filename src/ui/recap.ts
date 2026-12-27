@@ -102,16 +102,19 @@ export function createRecapView(options: RecapViewOptions) {
   const periods = RECAP_PERIODS.map((p) => h('button', { type: 'button', 'aria-pressed': 'false', 'data-period': p }, T.periods[p]));
   const periodSwitch = h('div', { class: 'rc-switch rc-periods', role: 'group', 'aria-label': T.group, hidden: true }, ...periods);
   const state = h('p', { class: 'rc-state', role: 'status', hidden: true });
+  /** Right beside the reason, so that it is seen with it. */
+  const retry = h('button', { type: 'button', class: 'primary rc-retry', hidden: true }, T.retry);
+  const status = h('div', { class: 'rc-status', hidden: true }, state, retry);
   const source = h('p', { class: 'rc-source' });
-  const again = h('button', { type: 'button', class: 'quiet rc-again' });
-  const origin = h('div', { class: 'rc-origin', hidden: true }, source, again);
+  const again = h('button', { type: 'button', class: 'secondary rc-again', hidden: true }, T.again);
   const el = h('dialog', { class: 'dialog recap', 'aria-labelledby': 'recap-title', 'aria-describedby': 'recap-lead' },
     h('h2', { id: 'recap-title' }, RECAP_TEXTS.title),
-    lead, periodSwitch, state,
+    lead, periodSwitch, status,
     h('div', { class: 'rc-switch', role: 'group', 'aria-label': RECAP_TEXTS.group }, ...buttons),
     h('section', { class: 'rc-section', 'aria-labelledby': 'recap-list-title' }, heading, list, empty, note),
-    origin,
-    h('div', { class: 'dialog-buttons rc-buttons' }, done));
+    source,
+    // It stays at the lower edge while the list above it scrolls.
+    h('div', { class: 'dialog-buttons rc-buttons' }, again, done));
 
   const isOpen = () => el.hasAttribute('open');
 
@@ -144,7 +147,7 @@ export function createRecapView(options: RecapViewOptions) {
     const view = options.platform?.view() ?? null;
     periodSwitch.hidden = view === null;
     if (view) return drawPlatform(view);
-    state.hidden = origin.hidden = true;
+    status.hidden = source.hidden = again.hidden = true;
     const recap = options.read();
     lead.textContent = recap.total === 0 ? RECAP_TEXTS.empty
       : recap.counted === 0 ? RECAP_TEXTS.noInfo
@@ -163,14 +166,15 @@ export function createRecapView(options: RecapViewOptions) {
     const text = progress ? T.steps[progress.step](name, progress.counted) : error ?? '';
     // Set only when it changes, or a screen reader says it again with every redraw.
     if (state.textContent !== text) state.textContent = text;
-    state.hidden = text === '';
+    status.hidden = state.hidden = text === '';
+    status.classList.toggle('rc-failed', error !== null && progress === null);
+    retry.hidden = progress !== null || error === null;
     state.classList.toggle('rc-busy', progress !== null);
     const notes = data && kind === 'genres' ? T.genreShare(data.genreShare) : data && kind === 'eras' ? T.eraShare(data.eraShare) : RECAP_TEXTS.notes[kind];
     drawList(data?.recap ?? null, data && count > 0 ? RECAP_TEXTS.none[kind] : '', notes);
     source.textContent = shown ? [T.source(name, shown.recap), shown.recap.degraded ? T.degraded : '', T.received(shown.at)].filter(Boolean).join(' ') : '';
-    again.textContent = error ? T.retry : T.again;
-    again.hidden = progress !== null;
-    origin.hidden = !shown && progress !== null;
+    source.hidden = !shown;
+    again.hidden = progress !== null || error !== null;
   }
 
   function close(refocus = true): void {
@@ -186,7 +190,7 @@ export function createRecapView(options: RecapViewOptions) {
     draw();
   }));
   periods.forEach((b) => b.addEventListener('click', () => options.platform?.open(b.dataset.period as RecapPeriod)));
-  again.addEventListener('click', () => {
+  for (const button of [again, retry]) button.addEventListener('click', () => {
     // The button goes away while the platform is asked: the focus stays in the window, on the period.
     periods.find((b) => b.getAttribute('aria-pressed') === 'true')?.focus();
     options.platform?.load();

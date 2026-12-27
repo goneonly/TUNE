@@ -11,6 +11,7 @@ import { genresFromTags, searchWords } from './db.ts';
 import { coverKnown } from './covers.ts';
 import type { ArtistRow, SongRow } from './db.ts';
 import { artistNamesOf, bothInPart, cutOff, evidenceOf, KOREAN_TO_ENGLISH, namesOfCredit, ONE_LETTER, readingOf, withLatinTitle } from './search-intent.ts';
+import { LONG, SOUND_ALONE, SOUND_ALONE_LONG, SOUND_WITH_ARTIST, soundsLike } from './search-sound.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 
 const MAX_SONGS = 8;
@@ -18,6 +19,9 @@ const MAX_ARTISTS_SHOWN = 3;
 const MIN_ARTIST_SCORE = 70;
 const LOCAL_CANDIDATES = 300;
 const ARTIST_SONGS = 10;
+/** So many titles at most are compared by their sound, and so many of the closest are shown. */
+const SOUND_TITLES = 20_000;
+const SOUND_SHOWN = 3;
 
 const isAbortLike = (error: unknown) =>
   (error instanceof Error && error.name === 'AbortError') || (typeof error === 'object' && error !== null && (error as { kind?: string }).kind === 'aborted');
@@ -142,7 +146,7 @@ export function createSearch(catalog: Catalog): SearchService {
    * (unless the query asks for them); then the exact title (once the artist's words are set aside); then songs whose
    * artist holds the words of the query that the title does not; then the title that starts with it, then more listens.
    */
-  function rankSongs(q: string, rows: SongRow[], alternative: string | null, intent: string): SongBrief[] {
+  function rankSongs(q: string, rows: SongRow[], alternative: string | null, intent: string, heard: readonly string[] = []): SongBrief[] {
     const typed = plain(q);
     const forms = [q, ...(alternative ? [alternative] : [])].map((form) => ({ whole: plain(form), words: searchWords(form) }));
     const keyOf = (row: SongRow) => {
@@ -164,7 +168,8 @@ export function createSearch(catalog: Catalog): SearchService {
       }
       const reading = readingOf(typed, row);
       const first = intent === 'both' ? reading.both || bothInPart(q, row) : intent === 'artist' ? reading.artist : intent === 'song' ? reading.song : 0;
-      return [first ? 0 : 1, ...best!];
+      const sound = heard.indexOf(row.id);
+      return [sound < 0 ? heard.length : sound, first ? 0 : 1, ...best!];
     };
     const ordered = rows.map((row) => ({ row, key: keyOf(row) })).sort((a, b) => {
       return compareKeys(a.key, b.key) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1);
@@ -211,8 +216,52 @@ export function createSearch(catalog: Catalog): SearchService {
   /** The songs in the order of what the query is for, and what speaks for it. */
   function songsFor(q: string, rows: SongRow[], alternative: string | null) {
     const evidence = weighed(q, evidenceOf(q, rows, artistsNamed(plain(q)).length > 0));
-    return { songs: rankSongs(q, rows, alternative, readIntent(evidence).intent), ...told(evidence) };
+    // What was typed says it all, or titles hold it as it is: no guess by the sound.
+    const clear = evidence.both || evidence.song || evidence.artist || evidence.songStart;
+    const heard = clear ? null : bySound(q);
+    if (heard) evidence[heard.reading] = Math.max(1, heard.rows[0]!.listens ?? 0);
+    const all = heard ? [...new Map([...heard.rows, ...rows].map((row) => [row.id, row])).values()] : rows;
+    return { songs: rankSongs(q, all, alternative, readIntent(evidence).intent, heard?.rows.map((row) => row.id)), ...told(evidence) };
   }
+
+  /** The ways to read a query as an artist that is known by exactly this name and a title: "비 깡", "하입보이 뉴진스", "뉴진스하입보이". */
+  function artistAndTitle(q: string): { artist: ArtistRow; title: string }[] {
+    const tokens = q.trim().split(/\s+/);
+    if (tokens.length === 1) {
+      const cut = cutOff(q, db);
+      return cut ? artistsNamed(plain(cut.artist)).slice(0, 1).map((artist) => ({ artist, title: cut.title })) : [];
+    }
+    return [3, 2, 1].filter((n) => n < tokens.length).flatMap((n) => [
+      { name: tokens.slice(0, n), title: tokens.slice(n) }, { name: tokens.slice(-n), title: tokens.slice(0, -n) },
+    ]).flatMap(({ name, title }) => artistsNamed(plain(name.join(''))).slice(0, 1).map((artist) => ({ artist, title: title.join(' ') })));
+  }
+
+  /**
+   * Songs whose title sounds like what was typed in Hangul ("하입보이" → Hype boy), closest first; with the name of the artist also
+   * those of exactly this title, for the names that readingOf leaves out because they are one letter long.
+   */
+  function bySound(q: string): { reading: 'both' | 'song'; rows: SongRow[] } | null {
+    for (const { artist, title } of artistAndTitle(q)) {
+      const sound = soundsLike(title);
+      const found = db.songsOfArtist(artist.id)
+        .map((row) => ({ row, far: plainTitle(row.title) === plain(title) ? 0 : sound?.(titleOnly(row.title)) ?? 1 }))
+        .filter(({ far }) => far <= SOUND_WITH_ARTIST);
+      if (found.length) return { reading: 'both', rows: closest(found) };
+    }
+    const sound = soundsLike(q);
+    if (!sound) return null;
+    const limit = [...plain(q)].length >= LONG ? SOUND_ALONE_LONG : SOUND_ALONE;
+    const found = db.latinTitles(SOUND_TITLES).map((row) => ({ row, far: sound(titleOnly(row.title)) })).filter(({ far }) => far <= limit);
+    if (!found.length) return null;
+    const best = closest(found);
+    const full = db.getSongs(best.map((row) => row.id));
+    return { reading: 'song', rows: best.flatMap((row) => full.get(row.id) ?? []) };
+  }
+
+  const titleOnly = (title: string) => title.replace(/[([].*?[)\]]/g, ' ').replace(/\s[-–—]\s.*$/, '').replace(/\s(feat|ft)\.?\s.*$/i, '');
+  const closest = <T extends Pick<SongRow, 'id' | 'listens'>>(found: { row: T; far: number }[]): T[] =>
+    found.sort((a, b) => Math.round((a.far - b.far) * 50) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1))
+      .slice(0, SOUND_SHOWN).map(({ row }) => row);
 
   async function search(typed: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse> {
     const q = withLatinTitle(typed);
@@ -267,6 +316,17 @@ export function createSearch(catalog: Catalog): SearchService {
       } catch {
         // The services are out of reach: what we have stored is the answer.
         if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      }
+      const answer = songsFor(q, rows, english);
+      if (answer.evidence?.both || answer.evidence?.song || answer.evidence?.artist || answer.evidence?.songStart) return { ...answer, artists: [] };
+      // An artist is named and the rest fits no stored song: with the artist's best known songs at hand it may.
+      const [named] = artistAndTitle(q);
+      if (!named) return { ...answer, artists: [] };
+      try {
+        await catalog.topSongs(named.artist.id, ARTIST_SONGS, 'user', signal);
+      } catch {
+        if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+        return { ...answer, artists: [] };
       }
       return { ...songsFor(q, rows, english), artists: [] };
     }

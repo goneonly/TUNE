@@ -64,6 +64,13 @@ const NAME_SPACE = 34;
 const NAME_TICKS = 24;
 /** Rounds of shifting in one attempt, with leaves and twigs hung elsewhere in between. */
 const ROUNDS = 12;
+/** So many rounds in a row that free no further node end the attempt. */
+const IDLE_ROUNDS = 3;
+/** With more than this share of the nodes still in trouble after LATE_ROUND rounds, hardly any attempt gets there. */
+const LATE_ROUND = 3;
+const LATE = 0.25;
+/** The first attempts give up that early and push hard from the walls; the later ones, for the few trees that are hard from every angle, do neither. */
+const HASTY_TURNS = 3;
 /**
  * A crowded tree can end with nodes that found no free place, or with the root far from the middle (as a share of the view).
  * Then it starts again from another angle, this many times in all, and the best attempt counts.
@@ -95,6 +102,17 @@ const RINGS = 3;
 const RING_STEP = 0.8;
 /** In such a view the walls push back from this far away, in units of the spacing; elsewhere from half of it. */
 const PORTRAIT_WALL = 0.7;
+/** And this much harder: a song's dozens of leaves would otherwise line up along the edges. */
+const PORTRAIT_PUSH = 4;
+/** Within this many px of the edge of the room a node counts as lined up there. */
+const AT_EDGE = 6;
+/** With more than this share of the nodes there, a clean attempt is not good enough yet: up to CLEAN_TURNS clean ones are compared. */
+const EDGE_SHARE = 0.1;
+const CLEAN_TURNS = 3;
+/** From this attempt on a graph whose only fault is a root away from the middle is taken: the search has taken long enough. */
+const LONG_SEARCH = 4;
+/** And from this one on a graph with two small faults: another second of standing still would be worse. */
+const VERY_LONG_SEARCH = 8;
 
 /** Number of kinds (genres) on the circle; core/groups.ts has their order. */
 export const KINDS = 12;
@@ -128,20 +146,37 @@ export function layoutTree(
   const box = { w: Math.max(1, (view.width - 2 * MARGIN) * flat), h: Math.max(1, view.height - 2 * MARGIN) };
   const sizes = tree.ids.map(sizeOf);
   const core = Math.max(sizes[0]!.width * flat, sizes[0]!.height) / 2;
-  let best: { x: Float64Array; y: Float64Array; faults: number } | undefined;
-  for (let turn = 0; turn < (portrait ? PORTRAIT_TURNS : TURNS) && !(best && (best.faults < 1 || (!portrait && turn >= PATIENCE && best.faults > HOPELESS * tree.ids.length))); turn++) {
-    const { x, y } = fan(tree, box, turn);
-    relax(tree, x, y, box, core, portrait, KIN_BY_TURN[turn] ?? 0);
-    const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * flat), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height));
+  let best: { x: Float64Array; y: Float64Array; faults: number; edge: number } | undefined;
+  let clean = 0;
+  for (let turn = 0; turn < HASTY_TURNS + (portrait ? PORTRAIT_TURNS : TURNS); turn++) {
+    const hasty = turn < HASTY_TURNS;
+    // The patient attempts begin with the angles without a pull between kinds: a graph that failed so far most often comes out clean there.
+    const angle = hasty ? turn : (turn - HASTY_TURNS + KIN_BY_TURN.length) % (portrait ? PORTRAIT_TURNS : TURNS);
+    const { x, y } = fan(tree, box, angle);
+    relax(tree, x, y, box, core, portrait, KIN_BY_TURN[angle] ?? 0, portrait && hasty ? PORTRAIT_PUSH : WALL);
+    const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * flat), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height), hasty);
     const off = Math.max(Math.abs(x[0]! / box.w), Math.abs(y[0]! / box.h));
     const faults = stuck + countCrossings(tree, x, y) + (off > OFF_CENTRE ? 1 + off : 0);
-    if (!best || faults < best.faults) best = { x, y, faults };
+    const edge = portrait ? edgeShare(x, y, box) : 0;
+    if (!best || faults < best.faults || (faults === best.faults && edge < best.edge)) best = { x, y, faults, edge };
+    if (faults < 1) clean++;
+    if (best.faults < 1 && (best.edge <= EDGE_SHARE || clean >= CLEAN_TURNS)) break;
+    if (turn + 1 >= LONG_SEARCH && best.faults < 2) break;
+    if (turn + 1 >= VERY_LONG_SEARCH && best.faults < 3) break;
+    if (!portrait && turn + 1 >= PATIENCE && best.faults > HOPELESS * tree.ids.length) break;
   }
   const { x, y } = best!;
   return new Map(tree.ids.map((id, i) => [id, {
     x: view.width / 2 + x[i]! / flat,
     y: view.height / 2 + y[i]!,
   }]));
+}
+
+/** Share of the nodes that lie along the edges of the room. */
+function edgeShare(x: Float64Array, y: Float64Array, box: { w: number; h: number }): number {
+  let count = 0;
+  for (let i = 0; i < x.length; i++) if (box.w / 2 - Math.abs(x[i]!) < AT_EDGE || box.h / 2 - Math.abs(y[i]!) < AT_EDGE) count++;
+  return count / x.length;
 }
 
 interface Tree {
@@ -265,9 +300,9 @@ function fan({ ids, children, size, parent }: Tree, box: { w: number; h: number 
 
 /**
  * Moves the nodes in place, around 0,0 and inside the box. `core` is the radius of the root: its lines start at its edge.
- * `kin` 0..1: how much the kinds of the nodes count.
+ * `kin` 0..1: how much the kinds of the nodes count. `push`: how hard the walls push back.
  */
-function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, portrait: boolean, kin: number): void {
+function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, portrait: boolean, kin: number, push: number): void {
   const n = ids.length;
   /** Distance between neighbours if the nodes were spread evenly. */
   const gap = Math.min(70, Math.sqrt((box.w * box.h) / n));
@@ -381,8 +416,8 @@ function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree
     for (let i = 0; i < n; i++) {
       const wx = box.w / 2 - Math.abs(x[i]!);
       const wy = box.h / 2 - Math.abs(y[i]!);
-      if (wx < wall) fx[i]! -= Math.sign(x[i]!) * WALL * (wall - wx);
-      if (wy < wall) fy[i]! -= Math.sign(y[i]!) * WALL * (wall - wy);
+      if (wx < wall) fx[i]! -= Math.sign(x[i]!) * push * (wall - wx);
+      if (wy < wall) fy[i]! -= Math.sign(y[i]!) * push * (wall - wy);
       const step = Math.min(1, most / (Math.hypot(fx[i]!, fy[i]!) + 1e-9));
       fx[i]! *= step;
       fy[i]! *= step;
@@ -432,25 +467,29 @@ class Guard {
   move(x: Float64Array, y: Float64Array, fx: Float64Array, fy: Float64Array): void {
     const { count, node, line, free, ux, uy, scale, parent, box } = this;
     const n = parent.length;
-    const hold = (i: number, dirX: number, dirY: number, room: number, last: boolean) => {
-      const go = fx[i]! * dirX + fy[i]! * dirY;
-      if (go <= room) return;
-      if (last) scale[i] = Math.min(scale[i]!, room / go);
-      else { fx[i]! -= dirX * (go - room); fy[i]! -= dirY * (go - room); }
-    };
     scale.fill(1);
+    // Written out instead of a helper: these are the most frequent steps of the whole layout.
     for (const last of [false, true]) {
       for (let k = 0; k < count; k++) {
         const b = line[k]!;
-        hold(node[k]!, -ux[k]!, -uy[k]!, free[k]!, last);
-        hold(b, ux[k]!, uy[k]!, free[k]!, last);
-        hold(parent[b]!, ux[k]!, uy[k]!, free[k]!, last);
+        const room = free[k]!;
+        for (let end = 0; end < 3; end++) {
+          const i = end === 0 ? node[k]! : end === 1 ? b : parent[b]!;
+          const dirX = end === 0 ? -ux[k]! : ux[k]!;
+          const dirY = end === 0 ? -uy[k]! : uy[k]!;
+          const go = fx[i]! * dirX + fy[i]! * dirY;
+          if (go <= room) continue;
+          if (last) scale[i] = Math.min(scale[i]!, room / go);
+          else { fx[i]! -= dirX * (go - room); fy[i]! -= dirY * (go - room); }
+        }
       }
       for (let i = 0; i < n; i++) {
-        const sx = Math.sign(fx[i]!);
-        const sy = Math.sign(fy[i]!);
-        hold(i, sx, 0, (box.w / 2 - x[i]! * sx) / 2, last);
-        hold(i, 0, sy, (box.h / 2 - y[i]! * sy) / 2, last);
+        const goX = Math.abs(fx[i]!);
+        const goY = Math.abs(fy[i]!);
+        const roomX = (box.w / 2 - x[i]! * Math.sign(fx[i]!)) / 2;
+        const roomY = (box.h / 2 - y[i]! * Math.sign(fy[i]!)) / 2;
+        if (goX > roomX) { if (last) scale[i] = Math.min(scale[i]!, roomX / goX); else fx[i] = Math.sign(fx[i]!) * roomX; }
+        if (goY > roomY) { if (last) scale[i] = Math.min(scale[i]!, roomY / goY); else fy[i] = Math.sign(fy[i]!) * roomY; }
       }
     }
     for (let i = 0; i < n; i++) {
@@ -462,10 +501,10 @@ class Guard {
 
 /**
  * Frees every drawn box of lines and other boxes: by small shifts, or else by hanging a leaf or twig elsewhere around its parent.
- * Returns the number of nodes that are still too close to something.
+ * Returns the number of nodes that are still too close to something. `hasty`: ends as soon as success has become unlikely.
  */
 function clear(
-  tree: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, halfW: number[], halfH: number[], named: boolean[],
+  tree: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, halfW: number[], halfH: number[], named: boolean[], hasty: boolean,
 ): number {
   const { ids, parent, loose, children, size } = tree;
   const n = ids.length;
@@ -474,6 +513,8 @@ function clear(
   const fy = new Float64Array(n);
   let yielding = false;
   const stuck = new Set<number>();
+  let least = Infinity;
+  let idle = 0;
   for (let round = 0; round < ROUNDS; round++) {
     for (let tick = 0; tick < CLEAR_TICKS; tick++) {
       stuck.clear();
@@ -542,6 +583,10 @@ function clear(
       guard.move(x, y, fx, fy);
     }
     if (stuck.size > HOPELESS * n) break;
+    // Rounds that free nobody only take time: another angle is the better chance.
+    idle = stuck.size < least ? 0 : idle + 1;
+    least = Math.min(least, stuck.size);
+    if (hasty && (idle >= IDLE_ROUNDS || (round >= LATE_ROUND && stuck.size > LATE * n))) break;
     let moved = false;
     for (const most of [1, TWIG]) {
       if (moved) break;

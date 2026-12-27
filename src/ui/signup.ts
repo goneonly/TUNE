@@ -35,6 +35,8 @@ export const SMALL_TEXTS = {
   chosen: (count: number) => `세부 장르까지 고르기 (${count}개 골랐어요)`,
   note: '고르지 않아도 돼요. 고르면 그 장르의 노래를 더 앞에 둬요.',
   group: (genre: string) => `${genre}의 세부 장르`,
+  /** Over the bottom bar while the choice itself is still below the screen. */
+  jump: '세부 장르도 고를 수 있어요 ↓',
 };
 export const PRIVACY = '이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 가수와 들은 노래, 검색어는 노래를 찾기 위해 ListenBrainz와 MusicBrainz에 전달돼요.';
 export const WAITING_TITLE = '나만의 그래프를 만들고 있어요';
@@ -141,6 +143,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
       return { label, own };
     }).filter(({ own }) => own.length);
     smallFold.hidden = !rows.length;
+    drawJump();
     smallTitle.textContent = small.length ? SMALL_TEXTS.chosen(small.length) : SMALL_TEXTS.title;
     syncRows(smallGroups, rows, () => h('div', { class: 'small-group', role: 'group' }, h('h2'), h('div', { class: 'small-chips' })), (el, { label, own }) => {
       el.setAttribute('aria-label', SMALL_TEXTS.group(label));
@@ -331,8 +334,26 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const progress = h('div', { class: 'progress', role: 'progressbar', 'aria-label': '진행', 'aria-valuemin': 1, 'aria-valuemax': TITLES.length }, ...TITLES.map(() => h('i')));
   const message = h('p', { class: 'signup-message', role: 'alert' });
   const next = h('button', { type: 'button', class: 'primary' });
+  // On a phone the small genres lie below the big ones, where they are easily missed. For the eyes only: a screen reader comes to them anyway.
+  const jump = h('button', { type: 'button', class: 'small-jump', tabindex: -1, 'aria-hidden': 'true', hidden: true }, SMALL_TEXTS.jump);
+  jump.addEventListener('click', () => {
+    smallFold.open = true;
+    smallFold.scrollIntoView?.({ block: 'start', behavior: matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    drawJump();
+  });
+  let foldSeen = true;
+  const watcher = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+    foldSeen = entries.at(-1)!.isIntersecting;
+    drawJump();
+  // A rim of it at the lower edge does not count as seen.
+  }, { root: body, rootMargin: '0px 0px -40px 0px' }) : null;
+  watcher?.observe(smallFold);
+  /** Only until the choice has been seen or used. */
+  function drawJump(): void {
+    jump.hidden = step !== 1 || mode !== 'ask' || foldSeen || smallFold.hidden || smallFold.open || small.length > 0;
+  }
   const el = h('section', { class: 'signup', role: 'dialog', 'aria-label': isNew ? '가입' : '취향 다시 고르기' },
-    h('div', { class: 'signup-top' }, back, progress, cancel), body, h('div', { class: 'signup-bottom' }, message, next));
+    h('div', { class: 'signup-top' }, back, progress, cancel), body, h('div', { class: 'signup-bottom' }, jump, message, next));
 
   /** The circle that will stand in the middle of the graph, on the first screen with some branches to show what is coming. */
   function drawMe(): void {
@@ -383,6 +404,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
       [h('div', { class: 'artist-tools' }, artistSearch, artistCount), artistBubbles, failed, noArtist, more],
       [eraBubbles],
     ][step]!);
+    drawJump();
     say('');
     setAttrs(back, { 'data-gone': step === 0 });
     back.disabled = step === 0;
@@ -429,6 +451,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
       : h('div', { class: 'waiting' }, h('div', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), ...hints()));
     say('');
     next.hidden = true;
+    drawJump();
     cancel.hidden = isNew || !retry;
     setAttrs(back, { 'data-gone': !retry });
     back.disabled = !retry;
@@ -487,7 +510,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     focus: () => (step === 0 ? nameInput : title).focus({ preventScroll: true }),
     circle: () => me.querySelector('circle')!,
     /** The screen goes away: nothing may go on running. */
-    stop: stopHints,
+    stop: () => { stopHints(); watcher?.disconnect(); },
     /** Shows that the graph is being made. */
     wait: () => showWaiting('고른 취향 주변의 노래를 찾고 있어요.', null),
     /** Shows why it could not be made, with a way to try again. */
