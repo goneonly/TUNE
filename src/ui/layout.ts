@@ -8,6 +8,8 @@ export interface LayoutNode {
   parent: string | null;
   /** Strength of the line to the parent, 0..1. Among siblings, the stronger lines are drawn shorter. */
   weight?: number;
+  /** Place of the song's genre on the circle of genres, 0 .. KINDS - 1. Songs of one kind are laid out together as far as the tree allows. */
+  kind?: number;
 }
 /** Size of a drawn node. `minor` marks a small grey node that has no name, whatever its height. */
 export interface NodeBox extends Size { minor?: boolean }
@@ -67,6 +69,8 @@ const ROUNDS = 12;
  * Then it starts again from another angle, this many times in all, and the best attempt counts.
  */
 const TURNS = 8;
+/** On a phone songs with 70 leaves often fail from several angles and are fine from the next one: it tries longer and never gives up early. */
+const PORTRAIT_TURNS = 9;
 const OFF_CENTRE = 0.2;
 /** With more than this share of the nodes in trouble there is simply no room, and more attempts only take time. */
 const HOPELESS = 0.5;
@@ -89,6 +93,19 @@ const ROOMY = 50;
  */
 const RINGS = 3;
 const RING_STEP = 0.8;
+/** In such a view the walls push back from this far away, in units of the spacing; elsewhere from half of it. */
+const PORTRAIT_WALL = 0.7;
+
+/** Number of kinds (genres) on the circle; core/groups.ts has their order. */
+export const KINDS = 12;
+/** Nodes of different kinds push each other apart harder, those of one kind less. */
+const STRANGERS = 2;
+const FAMILY = 0.7;
+/** Pull of a node towards the middle of all nodes of its kind, reached after KIN_RAMP ticks. */
+const KIN = 0.05;
+const KIN_RAMP = 60;
+/** The kinds count in full in the first attempts, half in the next ones and not at all in the others: a clean graph goes first. */
+const KIN_BY_TURN = [1, 1, 0.5, 0.5];
 
 /**
  * Centre of every node, in pixels inside `view` (0,0 = top left). `root` sits near the middle.
@@ -112,9 +129,9 @@ export function layoutTree(
   const sizes = tree.ids.map(sizeOf);
   const core = Math.max(sizes[0]!.width * flat, sizes[0]!.height) / 2;
   let best: { x: Float64Array; y: Float64Array; faults: number } | undefined;
-  for (let turn = 0; turn < TURNS && !(best && (best.faults < 1 || (turn >= PATIENCE && best.faults > HOPELESS * tree.ids.length))); turn++) {
+  for (let turn = 0; turn < (portrait ? PORTRAIT_TURNS : TURNS) && !(best && (best.faults < 1 || (!portrait && turn >= PATIENCE && best.faults > HOPELESS * tree.ids.length))); turn++) {
     const { x, y } = fan(tree, box, turn);
-    relax(tree, x, y, box, core, portrait);
+    relax(tree, x, y, box, core, portrait, KIN_BY_TURN[turn] ?? 0);
     const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * flat), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height));
     const off = Math.max(Math.abs(x[0]! / box.w), Math.abs(y[0]! / box.h));
     const faults = stuck + countCrossings(tree, x, y) + (off > OFF_CENTRE ? 1 + off : 0);
@@ -138,6 +155,8 @@ interface Tree {
   size: Float64Array;
   /** Share of the usual length of the line to the parent: short for the strongest of its siblings, long for weak ones. */
   stretch: Float64Array;
+  /** Kind of every node, -1 when it has none. */
+  kind: Int32Array;
 }
 
 function readTree(nodes: readonly LayoutNode[], root: string): Tree {
@@ -174,7 +193,32 @@ function readTree(nodes: readonly LayoutNode[], root: string): Tree {
       if (w !== undefined && strongest > 0) stretch[c] = WEAK_LENGTH - (WEAK_LENGTH - STRONG_LENGTH) * Math.min(1, Math.max(0, w / strongest));
     }
   });
-  return { ids, parent: Int32Array.from(parent), loose: Uint8Array.from(loose), children, size, stretch };
+  const kind = Int32Array.from(ids, (id) => known.get(id)!.kind ?? -1);
+  orderByKind(parent, children, kind);
+  return { ids, parent: Int32Array.from(parent), loose: Uint8Array.from(loose), children, size, stretch, kind };
+}
+
+/**
+ * Puts the branches in the order of the circle of kinds: around the root as they come on the circle, and further out so that a
+ * branch of another kind lies on the side where that kind is. Branches of one kind keep the order of the input.
+ */
+function orderByKind(parent: readonly number[], children: readonly number[][], kind: Int32Array): void {
+  // What a branch mostly consists of; a tie goes to its first node's own kind, then to the first on the circle.
+  const counts = children.map(() => new Uint16Array(KINDS));
+  const main = new Int32Array(kind);
+  for (let i = children.length - 1; i >= 0; i--) {
+    const own = counts[i]!;
+    if (kind[i]! >= 0) own[kind[i]!]!++;
+    own.forEach((count, k) => { if (count > 0 && (main[i]! < 0 || count > own[main[i]!]!)) main[i] = k; });
+    if (i > 0) own.forEach((count, k) => { counts[parent[i]!]![k]! += count; });
+  }
+  children.forEach((own, i) => {
+    const place = (c: number) => {
+      if (main[c]! < 0) return 0;
+      return i === 0 || main[i]! < 0 ? main[c]! : ((main[c]! - main[i]! + KINDS + KINDS / 2) % KINDS) - KINDS / 2;
+    };
+    own.sort((a, b) => place(a) - place(b) || a - b);
+  });
 }
 
 /**
@@ -219,8 +263,11 @@ function fan({ ids, children, size, parent }: Tree, box: { w: number; h: number 
   return { x, y };
 }
 
-/** Moves the nodes in place, around 0,0 and inside the box. `core` is the radius of the root: its lines start at its edge. */
-function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, rings: boolean): void {
+/**
+ * Moves the nodes in place, around 0,0 and inside the box. `core` is the radius of the root: its lines start at its edge.
+ * `kin` 0..1: how much the kinds of the nodes count.
+ */
+function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, portrait: boolean, kin: number): void {
   const n = ids.length;
   /** Distance between neighbours if the nodes were spread evenly. */
   const gap = Math.min(70, Math.sqrt((box.w * box.h) / n));
@@ -233,7 +280,7 @@ function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: F
   const stretch = Float64Array.from(full, (f, i) => (i ? 1 + (f - 1) * Math.min(1, SIBLINGS / children[parent[i]!]!.length) * Math.min(1, gap / ROOMY) : 1));
   const length = Float64Array.from(size, (s, i) => gap * stretch[i]! * (SHORT * (1 + GROW * Math.sqrt(s)) + (depth[i] === 1 ? NEAR_ROOT : depth[i] === 2 ? NEAR_ROOT / 2 : 0)) + (depth[i] === 1 ? core : 0));
   // The fan puts siblings next to each other in this order, so neighbours end up on different rings.
-  if (rings) {
+  if (portrait) {
     for (const own of children) {
       const leaves = own.filter((c) => !loose[c] && !children[c]!.length);
       if (leaves.length > SIBLINGS) leaves.forEach((c, k) => { length[c]! *= 1 + RING_STEP * (k % RINGS); });
@@ -242,6 +289,13 @@ function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: F
   const fx = new Float64Array(n);
   const fy = new Float64Array(n);
   const guard = new Guard(parent, box);
+  const wall = gap * (portrait ? PORTRAIT_WALL : 0.5);
+  const strangers = 1 + (STRANGERS - 1) * kin;
+  const family = 1 + (FAMILY - 1) * kin;
+  const middleX = new Float64Array(KINDS);
+  const middleY = new Float64Array(KINDS);
+  const members = new Float64Array(KINDS);
+  for (const k of kind) if (k >= 0) members[k]!++;
 
   for (let tick = 0; tick < TICKS; tick++) {
     const most = gap * (0.03 + 0.7 * (1 - tick / TICKS));
@@ -255,6 +309,7 @@ function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: F
         const d2 = dx * dx + dy * dy + 0.01;
         if (d2 > reach2) continue;
         let push = CHARGE * weight[i]! * weight[j]! * gap * gap * (1 / d2 - 1 / reach2);
+        if (kind[i]! >= 0 && kind[j]! >= 0) push *= kind[i] === kind[j] ? family : strangers;
         const clear = i ? CLEAR : CLEAR + core;
         if (d2 < clear * clear) push += clear / Math.sqrt(d2) - 1;
         fx[i]! += dx * push; fy[i]! += dy * push;
@@ -308,13 +363,26 @@ function relax({ ids, parent, loose, size, children, stretch: full }: Tree, x: F
         }
       }
     }
+    const pull = KIN * kin * Math.min(1, tick / KIN_RAMP);
+    if (pull > 0) {
+      middleX.fill(0);
+      middleY.fill(0);
+      for (let i = 1; i < n; i++) {
+        const k = kind[i]!;
+        if (k >= 0) { middleX[k]! += x[i]! / members[k]!; middleY[k]! += y[i]! / members[k]!; }
+      }
+      for (let i = 1; i < n; i++) {
+        const k = kind[i]!;
+        if (k >= 0) { fx[i]! += (middleX[k]! - x[i]!) * pull; fy[i]! += (middleY[k]! - y[i]!) * pull; }
+      }
+    }
     fx[0]! -= x[0]! * CENTRE;
     fy[0]! -= y[0]! * CENTRE;
     for (let i = 0; i < n; i++) {
       const wx = box.w / 2 - Math.abs(x[i]!);
       const wy = box.h / 2 - Math.abs(y[i]!);
-      if (wx < gap / 2) fx[i]! -= Math.sign(x[i]!) * WALL * (gap / 2 - wx);
-      if (wy < gap / 2) fy[i]! -= Math.sign(y[i]!) * WALL * (gap / 2 - wy);
+      if (wx < wall) fx[i]! -= Math.sign(x[i]!) * WALL * (wall - wx);
+      if (wy < wall) fy[i]! -= Math.sign(y[i]!) * WALL * (wall - wy);
       const step = Math.min(1, most / (Math.hypot(fx[i]!, fy[i]!) + 1e-9));
       fx[i]! *= step;
       fy[i]! *= step;

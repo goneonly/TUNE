@@ -5,6 +5,7 @@ import { genreGroups, mainGenres, type GenreGroup } from '../core/groups';
 import { ME, type Song } from '../core/types';
 import { h, svg } from './dom';
 import type { Scene } from './select';
+import { areaAt, sameArea } from './area-press';
 import { FONT_FAMILY, measureWith } from './text';
 
 /** fill: the area and the swatch. text: the name (4.5:1 on white). No red: it stays for the recommendations. */
@@ -70,7 +71,10 @@ export function createGroupLayer() {
   const names = svg('g');
   const el = svg('g', { class: 'genre-groups', 'aria-hidden': 'true', 'pointer-events': 'none' });
   el.append(areas, names);
-  let placed: { el: SVGTextElement; x: number; y: number }[] = [];
+  let placed: { el: SVGTextElement; x: number; y: number; w: number; group: GenreGroup }[] = [];
+  let drawn: readonly GenreGroup[] = [];
+  /** The area under the mouse (area-press.ts). */
+  let marked: GenreGroup | null = null;
   let lastK = Number.NaN;
   let lastTransform = '';
 
@@ -83,6 +87,8 @@ export function createGroupLayer() {
     el,
     /** Draws these groups for a view of this size; [] removes them all. */
     set(groups: readonly GenreGroup[], view: { width: number; height: number }): void {
+      drawn = groups;
+      marked = null;
       areas.replaceChildren(...groups.map((g) => {
         const group = svg('g', { class: 'genre-group', 'data-genre': g.genre, fill: GROUP_COLORS[g.genre].fill });
         group.append(...g.circles.map((c) => svg('circle', { cx: c.x.toFixed(1), cy: c.y.toFixed(1), r: c.r.toFixed(1) })));
@@ -104,7 +110,7 @@ export function createGroupLayer() {
         boxes.push(box);
         const label = svg('text', { class: 'genre-label', 'data-genre': g.genre, fill: GROUP_COLORS[g.genre].text });
         label.textContent = text;
-        placed.push({ el: label, x, y });
+        placed.push({ el: label, x, y, w, group: g });
       }
       names.replaceChildren(...placed.map((n) => n.el));
       lastK = Number.NaN;
@@ -120,6 +126,22 @@ export function createGroupLayer() {
         lastK = k;
         writeNames(k);
       }
+    },
+    /** The area whose name is at a place on the screen; the names keep their size at every zoom. */
+    named(sx: number, sy: number, { x, y, k }: { x: number; y: number; k: number }): GenreGroup | null {
+      return placed.find((n) => Math.abs(sx - (x + k * n.x)) <= n.w / 2 + LABEL_GAP
+        && sy >= y + k * n.y - LABEL_HEIGHT && sy <= y + k * n.y + LABEL_GAP)?.group ?? null;
+    },
+    /** The area at a place of the scene. */
+    at: (place: { x: number; y: number }) => areaAt(drawn, place),
+    /** The area of a genre with the most of these songs. */
+    of: (genre: GenreId, ids: readonly string[]) => sameArea(drawn, genre, ids),
+    /** Marks the area under the mouse. */
+    mark(group: GenreGroup | null): void {
+      if (group === marked) return;
+      marked = group;
+      [...areas.children].forEach((area, i) => area.toggleAttribute('data-hover', drawn[i] === group));
+      for (const n of placed) n.el.toggleAttribute('data-hover', n.group === group);
     },
     /** Hidden at once while the songs move to a new scene. */
     hide(): void {

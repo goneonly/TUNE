@@ -115,3 +115,24 @@ export const IMPORT_LOOKUPS = 100;
 export const ACR_BATCH = 50;
 /** One import gives up after this long. */
 export const IMPORT_DEADLINE_MS = 30_000;
+
+// The recap of a connected platform (docs/impl/v2/2-platform-recap.md). No table, no stored user.
+/** Most played songs asked for with the one request for the statistics (what ListenBrainz gives at most). */
+export const RECAP_TOP_SONGS = 1000;
+/** Statistics calculated longer ago than this are used only when no listen is newer; otherwise the listens are counted. */
+export const RECAP_STATS_AGE_MS = 7 * DAY;
+/** Without statistics: listens per request, and requests at most. Together the most listens that are counted (10,000). */
+export const RECAP_PAGE = 1000;
+export const RECAP_PAGES = 10;
+/** Most played songs whose tags and release year are looked up (100 per request, stored ones are not asked for again). */
+export const RECAP_LOOKUPS = 500;
+/** Songs without an id that are looked for in the store by title and artist. */
+export const RECAP_MATCHES = 100;
+/** One question of the screen is answered after this long at the latest, with the progress. */
+export const RECAP_WAIT_MS = 1000;
+/** Nobody asked for this long: the counting stops. */
+export const RECAP_IDLE_MS = 8000;
+/** The counting ends after this long, with what has come. */
+export const RECAP_DEADLINE_MS = 90_000;
+/** Recaps counted at the same time (a person who tries all periods leaves some behind until they are idle). */
+export const RECAP_JOBS = 6;

@@ -146,14 +146,14 @@ describe('listening (design doc 7.2)', () => {
     await wait(WORKING_DELAY_MS);
     expect(working().hidden).toBe(false);
     expect(working().textContent).toBe("'곡 s07' 주변의 노래를 찾고 있어요");
-    expect($('.recommendations').getAttribute('aria-busy')).toBe('true');
+    expect($('.recommendations > .recs').getAttribute('aria-busy')).toBe('true');
     expect(card(S.s07).hasAttribute('data-pending')).toBe(true);
     await wait(WORKING_LONG_MS - WORKING_DELAY_MS);
     expect(working().textContent).toBe('조금 더 걸리고 있어요');
     api.open('pool')[0]!.resolve();
     await flush();
     expect(working().hidden).toBe(true);
-    expect($('.recommendations').hasAttribute('aria-busy')).toBe(false);
+    expect($('.recommendations > .recs').hasAttribute('aria-busy')).toBe(false);
     expect(document.querySelector('[data-pending]')).toBeNull();
   });
 
@@ -172,7 +172,7 @@ describe('listening (design doc 7.2)', () => {
     second!.resolve();
     await flush();
     expect(all('.card[data-heard]').map((c) => c.dataset.key).sort()).toEqual([S.s07, S.s08].sort());
-    expect($('.recommendations').hasAttribute('aria-busy')).toBe(false);
+    expect($('.recommendations > .recs').hasAttribute('aria-busy')).toBe(false);
   });
 
   it('a late answer of an older request is never used, even from a server that ignores the cancel', async () => {

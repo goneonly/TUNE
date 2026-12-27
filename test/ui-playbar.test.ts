@@ -22,7 +22,7 @@ describe('play bar', () => {
     expect(el.getAttribute('role')).toBe('region');
     expect(el.getAttribute('aria-label')).toBe('재생 바');
     expect(el.textContent).toContain('재생 중인 곡 없음');
-    expect(el.textContent).toContain('▶를 누르면 추천 곡을 10초 들려줘요');
+    expect(el.textContent).toContain('▶ 추천 곡 10초 듣기');
     expect(el.textContent).toContain('0:00');
     expect(el.textContent).toContain('0:10');
     update({ ...EMPTY, first: 'Dynamite' });

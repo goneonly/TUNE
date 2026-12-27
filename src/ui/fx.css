@@ -1,0 +1,13 @@
+/* The light on the way to a recommendation (flow.ts) and the rings of a preview (ripple.ts). Decoration only. */
+.flow, .ripple { pointer-events: none; }
+.flow-tail { fill: none; stroke: var(--accent); stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; stroke-opacity: .4; }
+.flow-light { fill: #fff; stroke: var(--accent-strong); stroke-width: 3; }
+.flow-glow { fill: none; stroke: var(--accent); stroke-width: 4; }
+
+.ripple circle { fill: none; stroke: var(--accent-strong); stroke-width: 2; vector-effect: non-scaling-stroke; }
+/* The rings lie around the origin of their group, so scaling keeps them in place. */
+.ripple-ring { opacity: 0; transform-origin: 0 0; animation: ripple 2.1s ease-out infinite; }
+.ripple-ring:nth-child(2) { animation-delay: .7s; }
+.ripple-ring:nth-child(3) { animation-delay: 1.4s; }
+.ripple .ripple-still { opacity: .5; }
+@keyframes ripple { 0% { opacity: 0; transform: scale(1); } 12% { opacity: .55; } 100% { opacity: 0; transform: scale(2.3); } }

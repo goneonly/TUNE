@@ -9,7 +9,7 @@ import './playbar.css';
 export const PLAYBAR_TEXTS = {
   region: '재생 바',
   emptyTitle: '재생 중인 곡 없음',
-  emptyHint: '▶를 누르면 추천 곡을 10초 들려줘요',
+  emptyHint: '▶ 추천 곡 10초 듣기',
   previous: '이전 추천 곡 미리듣기',
   next: '다음 추천 곡 미리듣기',
   play: (title: string) => `'${title}' 10초 미리듣기`,

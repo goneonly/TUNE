@@ -8,18 +8,43 @@ export interface MenuItem {
   danger?: boolean;
 }
 
-export function createMenu(items: readonly MenuItem[]) {
+/** The last item: it opens a page inside the popup instead of doing something. */
+export interface MenuPage {
+  text: string;
+  lines: readonly string[];
+}
+
+export function createMenu(items: readonly MenuItem[], more: MenuPage) {
   const initial = h('span', { 'aria-hidden': 'true' });
   const toggle = h('button', { type: 'button', class: 'avatar', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'profile-menu' }, initial);
   const name = h('strong');
   const count = h('b');
   const rows = items.map(({ text, danger }) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, 'data-danger': danger }, text));
-  const popup = h('div', { class: 'popover menu', hidden: true },
+  const moreRow = h('button', { type: 'button', role: 'menuitem', tabindex: -1, class: 'menu-more', 'aria-haspopup': 'dialog' }, more.text);
+  const main = h('div', { class: 'menu-main' },
     h('p', { class: 'menu-head' }, name, h('span', { class: 'count' }, '들은 기록 ', count)),
-    h('div', { id: 'profile-menu', role: 'menu', 'aria-label': '프로필' }, ...rows));
+    h('div', { id: 'profile-menu', role: 'menu', 'aria-label': '프로필' }, ...rows, h('div', { role: 'separator' }), moreRow));
+  rows.push(moreRow);
+  const back = h('button', { type: 'button', class: 'menu-back', 'aria-label': `${more.text}, 메뉴로 돌아가기` }, more.text);
+  const page = h('div', { id: 'profile-more', class: 'menu-page', role: 'dialog', 'aria-label': more.text, hidden: true },
+    back, h('ul', {}, ...more.lines.map((line) => h('li', {}, line))));
+  const popup = h('div', { class: 'popover menu', hidden: true }, main, page);
   const el = h('div', { class: 'profile' }, toggle, popup);
 
+  /**
+   * Shows the menu or the page over it. The hidden menu keeps its room, which gives the popup its size.
+   * `focus` comes in between: were the focused button hidden first, the focus would be lost and the popup would close.
+   */
+  const showPage = (on: boolean, focus?: HTMLElement) => {
+    if (on) page.hidden = false;
+    else main.style.visibility = '';
+    focus?.focus();
+    if (on) main.style.visibility = 'hidden';
+    else page.hidden = true;
+    setAttrs(toggle, { 'aria-controls': on ? 'profile-more' : 'profile-menu' });
+  };
   const open = (at = 0) => {
+    showPage(false);
     popup.hidden = false;
     setAttrs(toggle, { 'aria-expanded': 'true' });
     rows.at(at)!.focus();
@@ -37,6 +62,11 @@ export function createMenu(items: readonly MenuItem[]) {
     open(e.key === 'ArrowDown' ? 0 : -1);
   });
   popup.addEventListener('keydown', (e) => {
+    if (!page.hidden) {
+      // The page is no menu: the arrow keys scroll it.
+      if (e.key === 'Escape') close(true);
+      return;
+    }
     const at = rows.indexOf(document.activeElement as HTMLButtonElement);
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
     if (to !== undefined) {
@@ -52,10 +82,12 @@ export function createMenu(items: readonly MenuItem[]) {
   window.addEventListener('pointerdown', (e) => {
     if (!popup.hidden && !el.contains(e.target as Node)) close(false);
   });
-  rows.forEach((row, i) => row.addEventListener('click', () => {
+  items.forEach(({ onPick }, i) => rows[i]!.addEventListener('click', () => {
     close(true);
-    items[i]!.onPick();
+    onPick();
   }));
+  moreRow.addEventListener('click', () => showPage(true, back));
+  back.addEventListener('click', () => showPage(false, moreRow));
 
   return {
     el,

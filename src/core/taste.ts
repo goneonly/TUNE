@@ -3,6 +3,7 @@ import { GENRES, MAX_ARTISTS, eraOf } from './genres.ts';
 import type { GenreId } from './genres.ts';
 import type { Graph } from './graph.ts';
 import { byValueThenId } from './order.ts';
+import { SMALL_GENRES } from './small-genres.ts';
 import { cosine } from './tags.ts';
 import type { TagVector } from './tags.ts';
 import type { ArtistId, Song, Taste, TasteSong } from './types.ts';
@@ -19,12 +20,19 @@ const MIN_GENRE_FIT = 0.2;
 const GENRE_VECTORS = new Map<GenreId, TagVector>(
   GENRES.map(({ id, tags }) => [id, new Map(tags.map((tag) => [tag, 1 / Math.sqrt(tags.length)]))]));
 
-/** Step 1. Follows the order of GENRES, so the order of the answers never matters. */
-export function tasteVector(genres: Taste['genres']): TagVector {
+/** How much a chosen small genre adds to the taste, for a strength of 1; a tag of a big genre has about 0.3. */
+const SMALL_LIFT = 1;
+
+/** Step 1. Follows the order of GENRES, so the order of the answers never matters. `small`: chosen small genres (small-genres.ts). */
+export function tasteVector(genres: Taste['genres'], small: Taste['small'] = []): TagVector {
   const vector = new Map<string, number>();
   for (const [id, unit] of GENRE_VECTORS) {
     const strength = genres[id] ?? 0;
     if (strength > 0) for (const [tag, x] of unit) vector.set(tag, (vector.get(tag) ?? 0) + strength * x);
+  }
+  for (const { id, parents } of small.length ? SMALL_GENRES : []) {
+    const strength = Math.max(...parents.map((big) => genres[big] ?? 0));
+    if (strength > 0 && small.includes(id)) vector.set(id, (vector.get(id) ?? 0) + strength * SMALL_LIFT);
   }
   return vector;
 }
@@ -40,12 +48,15 @@ export function genresOf(vector: TagVector): GenreId[] {
   return fits.filter(({ fit }) => fit >= GENRE_CUTOFF * fits[0]!.fit).map(({ id }) => id);
 }
 
+/** A song that counts as one of the genre for the categories: the genre is among its own, and no stray tag (MIN_GENRE_FIT). */
+export const inGenre = (id: GenreId, vector: TagVector) => genresOf(vector).includes(id) && genreFit(id, vector) >= MIN_GENRE_FIT;
+
 /**
  * Steps 2 and 3: a song for every chosen artist, then one for every chosen genre that is still missing,
  * then the best scores up to 12. The result lists songs of chosen artists first, then by score.
  */
 export function pickTasteSongs(graph: Graph, songs: ReadonlyMap<string, Song>, taste: Taste): TasteSong[] {
-  const wanted = tasteVector(taste.genres);
+  const wanted = tasteVector(taste.genres, taste.small);
   // Genres liked most come first, otherwise in the order of GENRES.
   const chosen = GENRES.map(({ id }) => id).filter((id) => (taste.genres[id] ?? 0) > 0)
     .sort((a, b) => taste.genres[b]! - taste.genres[a]!);

@@ -57,7 +57,7 @@ afterEach(() => {
 
 const marks = () => all('.card[data-pending]').filter((c) => c.getAttribute('aria-hidden') !== 'true').map((c) => c.dataset.key!).sort();
 const reds = () => all('.recommendations > .recs .rec-row').map((b) => b.dataset.id!);
-const busy = () => $('.recommendations').hasAttribute('aria-busy');
+const busy = () => $('.recommendations > .recs').hasAttribute('aria-busy');
 const basis = () => vi.mocked(lastRecommender().recommend).mock.lastCall![1];
 const liveCalls = (api: FakeApi) => api.open('pool').filter((c) => !c.signal.aborted);
 const bodyOf = (call: { args: unknown[] }) => call.args[0] as PoolRequest;

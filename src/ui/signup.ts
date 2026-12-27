@@ -1,6 +1,7 @@
 /** Sign-up and choosing the taste again: four questions, one screen each (onboarding docs chapter 3). */
 import { isAbort } from '../api/client';
 import type { Api, ArtistBrief } from '../api/types';
+import { cleanSmall, smallGenreLabel, smallGenresOf, type SmallGenreId } from '../core/small-genres';
 import { ERAS, GENRES, MAX_ARTISTS, erasForBirthYear, type ArtistId, type GenreId, type Strength, type Taste } from '../core/types';
 import { h, setAttrs, svg, syncRows } from './dom';
 import { layoutTree } from './layout';
@@ -29,6 +30,12 @@ const MARKS: Record<Strength, string> = { 1: '♥\ufe0e 좋아요', 2: '♥\ufe0
 const TITLES = ['내 음악 그래프 만들기', '어떤 장르를 좋아하세요?', '좋아하는 가수가 있나요?', '어느 시대 노래가 좋으세요?'];
 const LEVELS = '한 번 누르면 좋아요, 두 번이면 정말 좋아요, 세 번이면 해제돼요.';
 const SKELETONS = 12;
+export const SMALL_TEXTS = {
+  title: '세부 장르까지 고르기 (선택)',
+  chosen: (count: number) => `세부 장르까지 고르기 (${count}개 골랐어요)`,
+  note: '고르지 않아도 돼요. 고르면 그 장르의 노래를 더 앞에 둬요.',
+  group: (genre: string) => `${genre}의 세부 장르`,
+};
 export const PRIVACY = '이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 가수와 들은 노래, 검색어는 노래를 찾기 위해 ListenBrainz와 MusicBrainz에 전달돼요.';
 export const WAITING_TITLE = '나만의 그래프를 만들고 있어요';
 export const ARTISTS_FAILED = '가수를 불러오지 못했어요';
@@ -42,6 +49,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const isNew = profile === null;
   let step = isNew ? 0 : 1;
   let { genres, artists: liked, eras }: Taste = profile ?? { genres: {}, artists: {}, eras: [] };
+  let small: readonly SmallGenreId[] = profile?.small ?? [];
   /** Names of every artist seen or chosen, by id. */
   const names = new Map<ArtistId, string>(Object.entries(profile?.artistNames ?? {}));
   /** 'ask': the questions. 'wait': the graph is being made. 'fail': it could not be made. */
@@ -110,11 +118,43 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const genreBubbles = bubbles('장르', (key) => {
     const id = key as keyof typeof genres;
     genres = choose(genres, id, nextStrength(genres[id]));
+    small = cleanSmall(small, (big) => genres[big] !== undefined);
     say('');
     drawGenres();
   });
+  // Below the bubbles and folded, so that the question is not longer for those who do not need it.
+  const smallTitle = h('summary', {});
+  const smallGroups = h('div', { class: 'small-groups' });
+  const smallFold = h('details', { class: 'small-genres' }, smallTitle, h('p', { class: 'note' }, SMALL_TEXTS.note), smallGroups);
+  smallGroups.addEventListener('click', (e) => {
+    const id = (e.target as Element).closest('button')?.dataset.key as SmallGenreId | undefined;
+    if (!id) return;
+    small = cleanSmall(small.includes(id) ? small.filter((other) => other !== id) : [...small, id], (big) => genres[big] !== undefined);
+    drawSmall();
+  });
+  /** One row per chosen big genre. A small genre of two chosen ones stands once, in the first row. */
+  function drawSmall(): void {
+    const shown = new Set<SmallGenreId>();
+    const rows = GENRES.filter(({ id }) => genres[id]).map(({ id, label }) => {
+      const own = smallGenresOf(id).filter((s) => !shown.has(s));
+      own.forEach((s) => shown.add(s));
+      return { label, own };
+    }).filter(({ own }) => own.length);
+    smallFold.hidden = !rows.length;
+    smallTitle.textContent = small.length ? SMALL_TEXTS.chosen(small.length) : SMALL_TEXTS.title;
+    syncRows(smallGroups, rows, () => h('div', { class: 'small-group', role: 'group' }, h('h2'), h('div', { class: 'small-chips' })), (el, { label, own }) => {
+      el.setAttribute('aria-label', SMALL_TEXTS.group(label));
+      el.children[0]!.textContent = label;
+      syncRows(el.children[1] as HTMLElement, own, () => h('button', { type: 'button', class: 'small-chip' }), (chip, s) => {
+        chip.dataset.key = s;
+        chip.textContent = smallGenreLabel(s);
+        chip.setAttribute('aria-pressed', String(small.includes(s)));
+      });
+    });
+  }
   function drawGenres(): void {
     syncRows(genreBubbles, GENRES, newBubble, (el, { id, label }) => fillBubble(el, id, label, genres[id] ?? 0, genres[id] ? MARKS[genres[id]] : ''));
+    drawSmall();
   }
 
   // ---- Step 3: artists ----------------------------------------------------
@@ -339,7 +379,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     if (step === 3) drawEras();
     content.replaceChildren(...[
       [...(note ? [h('p', { class: 'signup-note' }, note)] : []), about],
-      [genreBubbles],
+      [genreBubbles, smallFold],
       [h('div', { class: 'artist-tools' }, artistSearch, artistCount), artistBubbles, failed, noArtist, more],
       [eraBubbles],
     ][step]!);
@@ -408,6 +448,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     onDone({
       name: cleanName(nameInput.value), birthYear: readBirthYear(birthInput.value) ?? null, genres, artists: liked,
       artistNames: Object.fromEntries(Object.keys(liked).map((id) => [id, names.get(id) ?? id])), eras,
+      ...(small.length ? { small } : {}),
       // Choosing the taste again keeps the music platform.
       platform: profile?.platform ?? DEFAULT_PLATFORM,
     });

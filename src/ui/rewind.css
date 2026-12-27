@@ -1,0 +1,36 @@
+/* 취향 되감기 (rewind.ts): in place of the row below the graph, with the same height, so that the graph does not change its size. */
+.rewind { display: flex; flex: none; align-items: center; gap: 12px; min-height: 49px; padding: 4px 16px 4px 20px; background: var(--ink); color: #fff; }
+.rewind button { flex: none; min-height: 32px; color: #fff; border-radius: 8px; }
+.rewind button:hover { background: rgb(255 255 255 / 16%); }
+.rewind :focus-visible { outline-color: #8ec1ff; }
+.rewind-play { width: 36px; font-size: 13px; }
+.rewind-track { display: flex; flex: 1 1 240px; align-items: center; gap: 8px; min-width: 200px; font-size: 12px; white-space: nowrap; }
+.rewind-track input { flex: 1; min-width: 0; height: 32px; margin: 0; accent-color: #ff5a6e; cursor: pointer; }
+.rewind-words { flex: 1 1 260px; min-width: 0; }
+.rewind-words p { overflow: hidden; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.rewind-step { font-size: 13px; font-weight: 600; }
+.rewind .note { color: #c7c7cc; }
+
+/* What rests meanwhile. */
+.rewinding .tree-frame { background: #fafafb; box-shadow: inset 0 -3px 0 var(--ink); }
+.tree[data-locked], .tree[data-locked][data-over] { cursor: default; }
+.rewinding .final-pick-button { opacity: .35; }
+.recommendations[data-frozen] :is(.categories, .rec-tools, .extras) { opacity: .35; }
+.recommendations[data-frozen] :is(.rec-row, .balance, .category) { cursor: default; }
+.recommendations[data-frozen] .rec-row:hover .name { color: inherit; }
+
+/* One line below the heading (panel.ts, say): it takes the gap that is there anyway, so the songs below do not move. */
+.panel-line { margin: -2px 0; color: var(--muted); font-size: 12px; line-height: 16px; }
+.panel-line:not([hidden]) + .balance { margin-top: -2px; }
+.panel-line.looking { display: none; }
+
+.rewind-button[aria-disabled="true"] { color: var(--muted); opacity: .6; }
+
+@media (max-width: 899px) {
+  .rewind { flex-wrap: wrap; gap: 4px 8px; padding: 8px 16px; }
+  .rewind-track { flex: 1 1 0; }
+  .rewind-close { order: 1; }
+  .rewind-words { order: 2; flex: 1 0 100%; }
+  .rewind button { min-width: 44px; min-height: 44px; }
+  .panel-line.looking { display: block; }
+}

@@ -1,9 +1,10 @@
 /** Everything that stays between visits, in this browser only (onboarding docs chapter 6, live catalog docs 7.5). */
 import { ID_PATTERN } from '../api/types';
-import { DEFAULT_SETTINGS, MAX_FEEDBACK, MAX_HISTORY, SETTING_RANGES, type Feedback, type Move, type Settings } from '../core/types';
+import { DEFAULT_SETTINGS, GENRES, MAX_FEEDBACK, MAX_HISTORY, SETTING_RANGES, type Feedback, type Move, type Settings } from '../core/types';
 import artistIds from '../data/artist-ids.json';
 import { cleanLink, type Link } from './listens';
 import { cleanProfile, isRecord, type Profile } from './profile';
+import { RECAP_KEY } from './recap-store';
 
 export const STORAGE_KEY = 'tune:v3';
 /** The same v3 data, saved while the app was still called Music Rec. */
@@ -68,7 +69,9 @@ export function cleanFeedback(value: unknown): Feedback {
   const moves = (Array.isArray(input.moves) ? input.moves : [])
     .filter((m): m is Move => isRecord(m) && isId(m.id) && isId(m.other) && m.id !== m.other && rank(m.from) && rank(m.to)
       && Math.abs(m.from - (m.to as number)) === 1 && typeof m.at === 'number' && Number.isFinite(m.at))
-    .map(({ id, from, to, at, other, after }) => ({ id, from, to, at, other, ...(after === null || isId(after) ? { after } : {}) }))
+    .map(({ id, from, to, at, other, after, list }) => ({
+      id, from, to, at, other, ...(after === null || isId(after) ? { after } : {}), ...(GENRES.some((g) => g.id === list) ? { list } : {}),
+    }))
     .slice(-MAX_FEEDBACK);
   return { removed, moves };
 }
@@ -139,7 +142,7 @@ export function save(source: StorageSource, { profile, history, settings, feedba
 /** Removes everything. Returns false when the browser refused. */
 export function erase(source: StorageSource): boolean {
   try {
-    for (const key of [STORAGE_KEY, ...LEGACY_KEYS]) source().removeItem(key);
+    for (const key of [STORAGE_KEY, ...LEGACY_KEYS, RECAP_KEY]) source().removeItem(key);
     return true;
   } catch {
     return false;

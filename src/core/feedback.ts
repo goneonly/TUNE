@@ -1,5 +1,6 @@
 // The user's adjustments of the five recommendations: live catalog docs chapter 14.
 // Pure functions only; the same feedback always gives the same result.
+import type { GenreId } from './genres.ts';
 import { norm } from './tags.ts';
 import type { TagVector } from './tags.ts';
 import { MAX_FEEDBACK, NO_FEEDBACK } from './types.ts';
@@ -123,18 +124,19 @@ export function restoreSong(feedback: Feedback, id: string): Feedback {
 
 /**
  * One press of 위로 (step -1) or 아래로 (step 1) on `id` in the shown `order`. Nothing happens at the ends.
- * A press that exactly undoes the latest move takes that move away instead of adding one.
+ * A press that exactly undoes the latest move (in the same list) takes that move away instead of adding one.
  * after: the latest listen now (see Move.after); left out, the move does not keep its place.
+ * list: the category whose five are shown (see Move.list); null for '종합'.
  */
 export function moveSong(
-  feedback: Feedback, order: readonly string[], id: string, step: -1 | 1, at: number, after?: string | null,
+  feedback: Feedback, order: readonly string[], id: string, step: -1 | 1, at: number, after?: string | null, list: GenreId | null = null,
 ): Feedback {
   const from = order.indexOf(id);
   const to = from + step;
   if (from < 0 || to < 0 || to >= order.length) return feedback;
-  const move: Move = { id, from: from + 1, to: to + 1, at, other: order[to]!, ...(after !== undefined ? { after } : {}) };
+  const move: Move = { id, from: from + 1, to: to + 1, at, other: order[to]!, ...(after !== undefined ? { after } : {}), ...(list !== null ? { list } : {}) };
   const last = feedback.moves.at(-1);
-  if (last) {
+  if (last && (last.list ?? null) === list) {
     const a = pairOf(last);
     const b = pairOf(move);
     if (a.winner === b.loser && a.loser === b.winner) return { ...feedback, moves: feedback.moves.slice(0, -1) };

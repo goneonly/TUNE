@@ -1,0 +1,10 @@
+/* 누르기 전 미리 보기 (preview-effect.ts): faint, because it is only a guess. */
+.effect { pointer-events: none; animation: effect-in .15s ease-out; }
+.effect-come circle { fill: rgb(255 255 255 / 88%); stroke: var(--accent-strong); stroke-width: 1.5; stroke-dasharray: 3 2.5; stroke-opacity: .75; }
+.effect-come text { fill: var(--accent-strong); font-size: 12px; font-weight: 600; text-anchor: middle; }
+.card[data-going][data-look="rec"] .box { fill: #f8cdd3; }
+.card[data-going] .badge { fill: #a30b1e; }
+.card[data-going] .outline { stroke: #f8cdd3; }
+.tooltip .effect-line { color: var(--accent-strong); }
+@keyframes effect-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .effect { animation: none; } }

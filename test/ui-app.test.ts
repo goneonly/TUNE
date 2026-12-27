@@ -313,7 +313,7 @@ describe('the profile menu', () => {
     key('ArrowDown');
     expect(document.activeElement!.textContent).toBe('내 취향 보기');
     key('ArrowUp');
-    expect(document.activeElement!.textContent).toBe('프로필 삭제');
+    expect(document.activeElement!.textContent).toBe('자세히');
     key('ArrowDown');
     expect(document.activeElement!.textContent).toBe('내 취향 보기');
     key('Escape');

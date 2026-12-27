@@ -4,12 +4,19 @@ import type { SongBrief } from '../api/types';
 import { ME } from '../core/types';
 import { h, setAttrs, svg } from './dom';
 import { arrangeLabels, drawLabel, isMajor, labelText, type LabelText } from './labels';
+import { HOVER_HOLD, HOVER_MS, hoverScale } from './hover';
 import { boxOf, LENS_NAMES, LENS_RADIUS, lensPoint, pickNames, type Box, type NameCandidate } from './lens';
 import type { Point, Size } from './layout';
 import { drawnSize, neighbour, outlineOf, pathTo, type Direction, type Role, type Scene, type SceneNode } from './select';
 import { fitName } from './text';
 import type { GenreGroup } from '../core/groups';
+import type { GenreId } from '../core/types';
 import { createGroupLayer } from './groups';
+import { createFocusLinks } from './focus-links';
+import { createFlow, type Spot } from './flow';
+import { createRipple } from './ripple';
+import { AREA_MS, fitView, sameView } from './area-press';
+import { createEffectPreview, type Effect } from './preview-effect';
 
 /** What a song looks like right now. During an animation this can lag behind the calculated result. */
 export type Look = Role;
@@ -28,7 +35,13 @@ export interface TreeOptions {
   name: () => string;
   /** Why a song is a taste song; null when it is none. */
   reason: (id: string) => string | null;
+  /** Big and small genre of a song in words; null when unknown. */
+  genre?: (id: string) => string | null;
   onPress: (id: string, look: Look) => void;
+  /** What the recommendations would become after listening to a song (preview-effect.ts); null when there is nothing to say now. */
+  effect?: (id: string) => Effect | null;
+  /** A press on an empty place of a genre area, or on its name (area-press.ts). Without it the areas are only decoration. */
+  onArea?: (group: GenreGroup) => void;
   onResize: () => void;
   /** In narrow windows one finger and the wheel scroll the page instead of the tree. */
   isNarrow: () => boolean;
@@ -47,6 +60,8 @@ interface Card {
   /** Size factor of the lens (1 outside it), and whether the song is inside it. */
   scale: number;
   inside: boolean;
+  /** How far it has grown under the mouse in the whole view (hover.ts): 0 at rest .. 1 full size. */
+  swell: number;
   opacity: number;
   label: { el: SVGGElement; text: LabelText | null; offset: Point | null };
   /** Starting point of the current move; read when the move begins so that it continues from the current place. */
@@ -122,7 +137,7 @@ const prefersStill = () => typeof matchMedia === 'function' && matchMedia('(pref
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 const pairOf = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
-export function createTree({ song, name, reason, onPress, onResize, isNarrow }: TreeOptions) {
+export function createTree({ song, name, reason, genre, onPress, effect: effectOf, onArea, onResize, isNarrow }: TreeOptions) {
   const edgeLayer = svg('g');
   const labelLayer = svg('g', { 'aria-hidden': 'true' });
   const lensLayer = svg('g', { class: 'lens-names', 'aria-hidden': 'true' });
@@ -132,6 +147,20 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   const canvas = svg('svg', { class: 'tree', tabindex: -1 });
   // Names lie on top: where one has to cover a grey song, the name stays readable and the song pressable. The genre areas lie behind everything.
   canvas.append(groups.el, edgeLayer, cardLayer, labelLayer, lensLayer);
+  // The light on the way to a recommendation and the rings of a preview lie above the lines and behind the songs.
+  const flow = createFlow(spotOf, prefersStill);
+  const ripple = createRipple(spotOf, prefersStill);
+  cardLayer.before(flow.el, ripple.el);
+  const effect = createEffectPreview({
+    canvas, spotOf, compute: (id) => effectOf?.(id) ?? null,
+    onShow: (id) => {
+      const card = cards.get(id);
+      if (card && !tooltip.hidden) showTooltip(card);
+    },
+  });
+  cardLayer.after(effect.el);
+  /** 취향 되감기 (rewind.ts): the songs and the areas can be looked at, but not pressed. */
+  let locked = false;
   const tooltip = h('div', { class: 'tooltip', 'aria-hidden': 'true', hidden: true });
   const frame = h('div', { class: 'tree-frame' }, canvas, tooltip);
 
@@ -151,6 +180,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   let current: string | null = null;
   let selected: string | null = null;
   let hovered: Card | null = null;
+  /** The song drawn above the others because it grows, and the song it stands before in the reading order (null: the last one). */
+  let raised: { el: SVGGElement; next: Element | null } | null = null;
   /** The songs that were pressed and whose recommendations are still on their way. */
   let pendingIds: ReadonlySet<string> = new Set();
   /** The view glides with the mouse until the person zooms or drags; `followK` is the zoom it keeps meanwhile. */
@@ -159,8 +190,9 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   /**
    * What the person last asked for, for the next listen: following at `followK`, or a ratio of their own. `follow` and `goal` can
    * differ from it for a while: bringing a song into view, or a click with an unsteady hand, stops the view without being a wish.
+   * `at`: the view that a genre area fills; it belongs to the scene it was made for.
    */
-  let wish = { follow: true, k: HOME_ZOOM };
+  let wish: { follow: boolean; k: number; at?: ZoomTransform; area?: { genre: GenreId; ids: readonly string[] } } = { follow: true, k: HOME_ZOOM };
   /** The mouse (not a finger or a pen) is the pointer; only then the view follows and the lens works. */
   let mouse = false;
   /** The lens: where it is on the canvas, and how strong (0..1, fades in and out). */
@@ -190,7 +222,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     cardLayer.append(el);
     labelLayer.append(label);
     const card: Card = {
-      node, el, look: 'song', x: node.x, y: node.y, sx: node.x, sy: node.y, scale: 1, inside: false, opacity: 1,
+      node, el, look: 'song', x: node.x, y: node.y, sx: node.x, sy: node.y, scale: 1, inside: false, swell: 0, opacity: 1,
       label: { el: label, text: null, offset: null }, from: null, offset: null, growFrom: null, start: 0, end: 0, leaving: false, redAt: 0,
     };
     cards.set(node.id, card);
@@ -204,6 +236,18 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     const { width, height } = drawnSize(card.node, card.look, scene);
     return { width: width * grown * card.scale, height: height * grown * card.scale };
   }
+
+  /** Width of a song without the lens and without the growth under the mouse. */
+  const restWidth = (card: Card) => drawnSize(card.node, card.look, scene).width * grown;
+  /** Factor of the growth under the mouse in the whole view: 1 at rest. */
+  const swellOf = (card: Card) => (card.swell ? 1 + (hoverScale(restWidth(card)) - 1) * card.swell : 1);
+  /** Where a song is drawn right now and how large, for what is drawn around it. */
+  function spotOf(id: string): Spot | null {
+    const card = cards.get(id);
+    return card && live(card) ? { x: card.sx, y: card.sy, r: (restWidth(card) * scaleOf(card)) / 2 } : null;
+  }
+  /** Factor of the drawn size. While the lens gives way to the growth of one song, or the other way round, the larger counts. */
+  const scaleOf = (card: Card) => Math.max(card.scale, swellOf(card));
 
   /** Rebuilds the inside of a song. The <g> itself is kept, so focus stays on it. */
   function paint(card: Card, look: Look): void {
@@ -258,10 +302,10 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   }
 
   function describe(card: Card): string {
-    if (card.look === 'me') return `${name()}, 나. 누르면 내 취향 요약을 봅니다.`;
+    if (card.look === 'me') return `${name()}, 나.${locked ? '' : ' 누르면 내 취향 요약을 봅니다.'}`;
     const { title, artist } = song(card.node.id);
-    const effect = card.look === 'rec' ? ' 누르면 점수 내역을 봅니다.' : (card.node.latest && !pendingIds.size) || pendingIds.has(card.node.id) ? '' : ' 누르면 들은 곡으로 기록합니다.';
-    return `${title}, ${artist}. ${statesOf(card).join('. ')}.${effect}`;
+    const what = locked ? '' : card.look === 'rec' ? ' 누르면 점수 내역을 봅니다.' : (card.node.latest && !pendingIds.size) || pendingIds.has(card.node.id) ? '' : ' 누르면 들은 곡으로 기록합니다.';
+    return `${title}, ${artist}. ${statesOf(card).join('. ')}.${what}`;
   }
 
   function markSelected(card: Card): void {
@@ -288,6 +332,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     // Dark lines are drawn over the others.
     const level = ({ line }: Edge) => Number(line.getAttribute('data-path') ?? 0);
     edgeLayer.append(...[...edges].sort((a, b) => level(a) - level(b)).map((e) => e.line));
+    links.refresh();
   }
 
   /** Where every song is drawn: the zoom, then the lens. */
@@ -309,7 +354,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     project();
     for (const card of cards.values()) {
       const { sx: x, sy: y } = card;
-      const size = grown * card.scale;
+      const size = grown * scaleOf(card);
+      drawRing(card);
       setAttrs(card.el, {
         transform: `translate(${x.toFixed(2)},${y.toFixed(2)})${size === 1 ? '' : ` scale(${size.toFixed(3)})`}`,
         opacity: card.opacity < 1 ? card.opacity.toFixed(3) : null,
@@ -334,6 +380,17 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
         opacity: opacity < 1 ? opacity.toFixed(3) : null,
       });
     }
+    flow.follow();
+    effect.follow();
+    ripple.follow();
+  }
+
+  /** A song that grows keeps its ring 4 px away and its lines as thin as they are: only the song itself gets larger. */
+  function drawRing(card: Card): void {
+    if (!card.swell && !card.el.hasAttribute('data-grown')) return;
+    setAttrs(card.el, { 'data-grown': card.swell > 0 });
+    const r = drawnSize(card.node, card.look, scene).width / 2 + 4 / swellOf(card);
+    card.el.querySelector('.ring')?.setAttribute('r', String(Number(r.toFixed(3))));
   }
 
   /** Decides which names are visible at this zoom, and where. `now` puts them there without a glide. */
@@ -370,6 +427,10 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     const unfolds = mode === 'listen' || mode === 'grow';
     const hadFocus = frame.contains(document.activeElement);
     stopClock();
+    links.clear();
+    flow.stop();
+    effect.clear();
+    flowNext = null;
     if (mode !== 'none') groups.hide();
     setHovered(null);
     grownFrom = grown;
@@ -515,6 +576,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     // The songs moved, so another one may be under the pointer now.
     if (pointer) setHovered(cardNear(pointer.x, pointer.y));
     else showFocused();
+    relate();
+    if (flowNext !== null) sendFlow(flowNext);
     wake();
   }
 
@@ -533,6 +596,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
 
   /** Orders the songs for screen readers. The focused one is never moved: moving it would drop the focus. */
   function putInReadingOrder(): void {
+    raised = null;
     const order = scene.nodes.map((n) => cards.get(n.id)!.el);
     const anchor = order.findIndex((el) => el === document.activeElement);
     if (anchor < 0) return cardLayer.append(...order);
@@ -566,19 +630,28 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
         if (!down || view.k !== before) wish = { follow, k: goal };
       }
       moved = true;
+      zooming = true;
+      effect.clear();
+      relate();
       if (!clock) grown = growth(view.k);
       hideTooltip();
       place();
+      // Into the whole view or out of it: the lens and the growth of one song take turns, also when the mouse does not move.
+      if (before === 1 || view.k === 1) wake();
     })
     .on('end', (e: { sourceEvent: Event | null }) => {
+      zooming = false;
       // The press of a button or finger stops a zoom that is still running. If it was no drag, the zoom goes on to the ratio asked for.
-      if (e.sourceEvent && e.sourceEvent.type !== 'wheel' && Math.abs(view.k - wish.k) > 0.001) resume();
+      if (e.sourceEvent && e.sourceEvent.type !== 'wheel' && (Math.abs(view.k - wish.k) > 0.001 || (wish.at && !sameView(view, wish.at)))) resume();
       // A plain click is a gesture too, but it changes nothing.
       if (!moved) return;
       moved = false;
       arrange(true);
       place();
       if (!clock) showFocused();
+      relate();
+      // Other songs lie under the mouse now, although it did not move.
+      if (wish.at) wake();
     });
   const surface = select(canvas).call(zoomer).on('dblclick.zoom', null);
   let resetting = false;
@@ -594,6 +667,9 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     const y = clamp(scene.height / 2 - k * (me?.y ?? scene.height / 2), scene.height * (1 - k), 0);
     return zoomIdentity.translate(x, y).scale(k);
   }
+
+  /** The view is the whole graph, or on its way there: no lens. `there`: it has arrived, so the song under the mouse grows. */
+  const isWhole = (there = false) => (follow ? followK : goal) === 1 && (!there || view.k === 1);
 
   /** Sets the view without it counting as the person's own zoom. */
   function setView(next: ZoomTransform): void {
@@ -622,6 +698,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   function keepZoom(): void {
     follow = wish.follow;
     goal = wish.k;
+    // From an area only the ratio stays: its place belongs to the scene before.
+    wish = { follow, k: goal };
     changeView(follow ? followTarget() : latestView(goal));
   }
 
@@ -670,8 +748,18 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   const resume = () => {
     ({ follow, k: goal } = wish);
     if (follow) wake();
+    else if (wish.at) flyTo(wish.at);
     else zoomTo(goal);
   };
+  const flyTo = (to: ZoomTransform) => surface.interrupt().transition().duration(prefersStill() ? 0 : AREA_MS).call(zoomer.transform, to);
+  /** Lets a genre area of the present scene fill the view; it stays so until the person moves the view or listens to a song. */
+  function showArea(group: GenreGroup): void {
+    const { x, y, k } = fitView(group, scene);
+    follow = false;
+    goal = k;
+    wish = { follow, k, at: zoomIdentity.translate(x, y).scale(k), area: { genre: group.genre, ids: group.ids } };
+    flyTo(wish.at!);
+  }
   const zoomIn = zoomButton('+', '확대', () => { follow = false; zoomTo(goal * ZOOM_STEP); });
   const zoomOut = zoomButton('−', '축소', () => { follow = false; zoomTo(goal / ZOOM_STEP < 1.05 ? 1 : goal / ZOOM_STEP); });
   // The whole graph; the view goes on following the mouse from there, which at this zoom has nothing left to show.
@@ -684,6 +772,23 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     surface.interrupt();
     wake();
   });
+  /**
+   * Back to the first view: ME in the middle at the home zoom, following the mouse again. The mouse counts as elsewhere until it
+   * moves over the graph again, so that the view also stays in the middle when the button was pressed with the keyboard.
+   */
+  const goHome = () => {
+    follow = true;
+    followK = HOME_ZOOM;
+    goal = HOME_ZOOM;
+    wish = { follow, k: goal };
+    pointer = null;
+    settled = false;
+    lastMove = null;
+    setHovered(null);
+    surface.interrupt();
+    showZoom();
+    wake();
+  };
   const controls = h('div', { class: 'zoom', role: 'group', 'aria-label': '그래프 확대와 축소' }, zoomIn, zoomOut, zoomAll);
 
   function showZoom(): void {
@@ -761,6 +866,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     if (!card || e.ctrlKey || e.metaKey || e.altKey) return;
     // The keyboard is in charge until the mouse moves again.
     keyboardOff = true;
+    byKeys = true;
+    relate();
     wake();
     const direction = KEYS[e.key];
     if (direction) {
@@ -772,7 +879,10 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       e.preventDefault();
       // Holding the key down must not record song after song.
       if (!e.repeat && focusedKey()) press(card, card.look);
-    } else if (e.key === 'Escape') hideTooltip();
+    } else if (e.key === 'Escape') {
+      effect.clear();
+      hideTooltip();
+    }
   });
   canvas.addEventListener('focusin', (e) => {
     const card = cardOf(e.target);
@@ -784,8 +894,16 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     // A focus that the program gives (after signing up) is not a request to read about the song.
     if (quietFocus) hideTooltip();
     else showTooltip(card);
+    byKeys = !quietFocus && card.el.matches(':focus-visible');
+    relate();
   });
-  canvas.addEventListener('focusout', hideTooltip);
+  canvas.addEventListener('focusout', (e) => {
+    hideTooltip();
+    // On to the next song: focusin follows.
+    if (e.relatedTarget instanceof Node && cardLayer.contains(e.relatedTarget)) return;
+    byKeys = false;
+    relate();
+  });
 
   // ---- Pointer ----------------------------------------------------------
 
@@ -795,23 +913,50 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     return card && live(card) ? card : undefined;
   }
 
-  /** The song a place on the screen belongs to: the nearest one within reach, or the one whose name is there. */
+  /**
+   * The song a place on the screen belongs to: the nearest one within reach, or the one whose name is there.
+   * In the whole view a grown song counts with the size it has at rest, so a neighbour that it covers can still be reached,
+   * but it is given up only when another one is nearer by HOVER_HOLD: on the line between two songs nothing flickers.
+   */
   function cardNear(clientX: number, clientY: number, target: Element | null = document.elementFromPoint?.(clientX, clientY) ?? null): Card | null {
     if (!target || !canvas.contains(target)) return null;
     const area = canvas.getBoundingClientRect();
     let best: Card | null = null;
     let distance = REACH;
+    const large = grownCard();
     for (const card of cards.values()) {
       if (!live(card)) continue; // Not visible yet, or on its way out.
       const { width, height } = sizeOf(card);
       // The songs as they are drawn, lens included: the one that is seen under the pointer is the one that is pressed.
       const dx = Math.max(0, Math.abs(clientX - area.left - card.sx) - width / 2);
       const dy = Math.max(0, Math.abs(clientY - area.top - card.sy) - height / 2);
-      const d = Math.hypot(dx, dy);
+      const d = Math.hypot(dx, dy) - (card === large ? HOVER_HOLD : 0);
       if (d < distance || (d === distance && !best)) [best, distance] = [card, d];
     }
     if (best && distance <= TOUCHING) return best;
+    // The grown song is seen here, also where a name lies on it: what is seen is what is pressed.
+    // The name of a genre area can be pressed as well, although songs are near everywhere.
+    if (!target.closest('.label') && nameAt(clientX, clientY)) return null;
+    if (best && best === large && Math.hypot(clientX - area.left - best.sx, clientY - area.top - best.sy) <= (restWidth(best) * scaleOf(best)) / 2) return best;
     return (target.closest('.label') && cardOf(target)) || best;
+  }
+  /** The genre area whose name, or whose empty ground, is at a place on the screen; null while it cannot be pressed. */
+  const nameAt = (clientX: number, clientY: number): GenreGroup | null => {
+    if (!onArea || locked || clock) return null;
+    const area = canvas.getBoundingClientRect();
+    return groups.named(clientX - area.left, clientY - area.top, view);
+  };
+  const areaAt = (clientX: number, clientY: number): GenreGroup | null => {
+    if (!onArea || locked || clock) return null;
+    const area = canvas.getBoundingClientRect();
+    const [x, y] = view.invert([clientX - area.left, clientY - area.top]);
+    return nameAt(clientX, clientY) ?? groups.at({ x, y });
+  };
+  /** The area under the mouse shows that it can be pressed. */
+  function markArea(): void {
+    const group = pointer && mouse && !hovered && !dragging ? areaAt(pointer.x, pointer.y) : null;
+    groups.mark(group);
+    setAttrs(canvas, { 'data-area': group?.genre });
   }
   /** Events without a real place (assistive technology, scripts) name their target directly. */
   const cardAt = (e: MouseEvent) => {
@@ -821,7 +966,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
 
   // Songs move, so a normal click can start on one and end on another.
   // What counts is the song, and its colour, at the moment the button goes down.
-  let down: { card: Card | null; look: Look; x: number; y: number; slop: number } | null = null;
+  let down: { card: Card | null; area: GenreGroup | null; look: Look; x: number; y: number; slop: number } | null = null;
   let handled = -Infinity;
 
   // The screen can change between the two halves of a double click (a new tree, a closed notice or
@@ -838,10 +983,18 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   }, { capture: true });
 
   canvas.addEventListener('pointerdown', (e) => {
-    const card = repeated || e.button !== 0 || e.isPrimary === false ? null : cardAt(e);
+    fingers = e.pointerType === 'touch';
+    // A finger covers what it presses, so nothing grows for it.
+    if (e.pointerType === 'touch' && isWhole()) {
+      mouse = false;
+      wake();
+    }
+    const counts = !repeated && e.button === 0 && e.isPrimary !== false;
+    const card = counts ? cardAt(e) : null;
     const slop = e.pointerType === 'touch' ? PRESS_SLOP.touch : PRESS_SLOP.mouse;
-    down = { card, look: card?.look ?? 'song', x: e.clientX, y: e.clientY, slop };
+    down = { card, area: counts && !card ? areaAt(e.clientX, e.clientY) : null, look: card?.look ?? 'song', x: e.clientX, y: e.clientY, slop };
     handled = -Infinity;
+    relate();
   });
   // Once dragged, it is no press any more, even if the pointer comes back.
   const dragged = (e: MouseEvent) => down !== null && Math.hypot(e.clientX - down.x, e.clientY - down.y) > down.slop;
@@ -850,6 +1003,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     down = null;
     repeated = true;
     dragging = true;
+    relate();
     wake();
   });
   window.addEventListener('pointercancel', () => { down = null; dragging = false; wake(); });
@@ -859,8 +1013,10 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     down = null;
     if (dragging) {
       dragging = false;
+      relate();
       wake();
     }
+    if (start?.area && !start.card) onArea?.(start.area);
     if (!start?.card) return;
     // A press beside a small song counts for it, so the focus goes there too.
     if (canvas.contains(document.activeElement)) start.card.el.focus({ preventScroll: true });
@@ -874,6 +1030,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   });
 
   function press(card: Card, look: Look): void {
+    if (locked) return;
+    effect.clear();
     hideTooltip();
     onPress(card.node.id, look);
   }
@@ -886,12 +1044,17 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   canvas.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'touch') return;
     pointer = { x: e.clientX, y: e.clientY };
-    const over = e.buttons ? null : cardAt(e);
+    // A hand that shakes a little while it presses does not let go of the grown song.
+    const large = grownCard();
+    const over = e.buttons ? (large && down?.card === large ? large : null) : cardAt(e);
     setHovered(over);
     // Only the mouse gets the lens and the gliding view.
     mouse = e.pointerType === 'mouse';
     if (!mouse) return;
     keyboardOff = false;
+    byKeys = false;
+    fingers = false;
+    relate();
     // Near the pointer the view and the lens move songs several times as fast as the pointer itself, so a song
     // that is aimed at would flee from it. While the pointer is on a song (as drawn, inside the lens), the lens stays where it was drawn
     // and the view does not glide (see `step`): the song stays under the pointer and a press gets it.
@@ -903,7 +1066,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     // A quick flick overshoots small songs; once the mouse slows down near the target, the lens stops moving under it.
     const fromLens = shownLens ? Math.hypot(at.x - shownLens.x, at.y - shownLens.y) : Infinity;
     settled = shownLens !== null && strength >= 0.99 && fromLens < SETTLE_RADIUS && speed < FLICK_SPEED && (settled || speed < SETTLE_SPEED);
-    if (settled || (over && shownLens && strength > 0 && fromLens < LENS_RADIUS)) {
+    if (!isWhole() && (settled || (over && shownLens && strength > 0 && fromLens < LENS_RADIUS))) {
       lensAt = shownLens;
       held = true;
       return wake();
@@ -935,7 +1098,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     let redraw = false;
     let panned = false;
 
-    const wantLens = mouse && pointer !== null && !keyboardOff && !clock && !dragging;
+    const wantLens = mouse && pointer !== null && !keyboardOff && !clock && !dragging && !isWhole();
     // The mouse is on a song, or slowed down in the lens: the view does not glide under it. A ratio that was asked for still comes.
     const hold = held && wantLens && (hovered !== null || settled) && view.k === followK;
     const goalStrength = wantLens ? 1 : 0;
@@ -959,10 +1122,23 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       }
     }
 
+    // In the whole view only the song under the mouse changes, in its place.
+    const target = grownCard();
+    raise(target);
+    for (const card of cards.values()) {
+      const full = card === target ? 1 : 0;
+      if (card.swell === full) continue;
+      card.swell = still ? full : clamp(card.swell + (full ? dt : -dt) / HOVER_MS, 0, 1);
+      busy ||= card.swell !== full;
+      redraw = true;
+    }
+
     if (panned && !clock && (!busy || time - lastArranged > REARRANGE_MS)) {
       arrange(true);
       lastArranged = time;
     }
+    // Before the songs are drawn, or the last frame of a glide would leave them with the size of the frame before.
+    if (!clock && panned) grown = growth(view.k);
     if (redraw || panned) {
       place();
       if (!clock) {
@@ -970,10 +1146,36 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
         showNames();
       }
     } else if (!strength && lensNames.length) showNames();
-    if (!clock && panned) grown = growth(view.k);
 
-    if (busy) raf = requestAnimationFrame(step);
-    else lastFrame = 0;
+    if (busy) wake();
+    if (!raf) lastFrame = 0;
+  }
+
+  /** The song that grows: the one under the mouse while the whole graph is in view and stands still. */
+  function grownCard(): Card | null {
+    return hovered && mouse && !keyboardOff && !clock && !dragging && isWhole(true) ? hovered : null;
+  }
+
+  /** Draws a song above the others by putting it last, and the one before it back in its place in the reading order. */
+  function raise(card: Card | null): void {
+    const el = card?.el ?? null;
+    if (el === (raised?.el ?? null)) return;
+    if (raised?.el.parentNode === cardLayer) putBefore(raised.el, raised.next?.parentNode === cardLayer ? raised.next : null);
+    raised = el && { el, next: el.nextElementSibling };
+    if (el) putBefore(el, null);
+  }
+
+  /** Moves a song in the drawing order. The focused one stays where it is, or it would lose the focus: the others move around it. */
+  function putBefore(el: SVGGElement, next: Element | null): void {
+    if (el.nextElementSibling === next) return;
+    if (el !== document.activeElement) {
+      cardLayer.insertBefore(el, next);
+      return;
+    }
+    const order = [...cardLayer.children].filter((other) => other !== el);
+    const at = next ? order.indexOf(next) : order.length;
+    el.before(...order.slice(0, at));
+    el.after(...order.slice(at));
   }
 
   /** The song under the pointer after things moved: it gets the tooltip, and the tooltip goes along. */
@@ -981,7 +1183,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     if (!pointer || !mouse || dragging) return;
     const card = cardNear(pointer.x, pointer.y, canvas);
     if (card !== hovered) setHovered(card);
-    else if (card && !tooltip.hidden) placeTooltip(card);
+    else if (!card) markArea();
+    else if (!tooltip.hidden) placeTooltip(card);
   }
 
   // ---- Names near the pointer ----
@@ -1030,6 +1233,7 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       }
       setAttrs(el, { display: null, 'text-anchor': one.anchor, transform: `translate(${one.x.toFixed(1)},${(one.y + 4).toFixed(1)})` });
     }
+    links.renamed();
   }
 
   function setHovered(card: Card | null): void {
@@ -1037,10 +1241,51 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       hovered?.el.removeAttribute('data-hover');
       card?.el.setAttribute('data-hover', '');
       hovered = card;
+      if (isWhole()) wake();
       setAttrs(canvas, { 'data-over': card ? card.look : null });
+      relate();
     }
     if (card) showTooltip(card);
     else hideTooltip();
+    markArea();
+  }
+
+  // ---- 연결 강조 (focus-links.ts), 추천 흐름 (flow.ts) ----
+
+  /** The person zooms, or a + or − is on its way. */
+  let zooming = false;
+  /** The keyboard was the last to point at a song, and not the mouse. */
+  let byKeys = false;
+  /** The last press was a finger's, and no key came after it. */
+  let fingers = false;
+  window.addEventListener('keydown', () => { fingers = false; }, { capture: true });
+  const links = createFocusLinks({
+    canvas, names: lensNames, nodes: () => scene.nodes, lines: () => edges,
+    song: (id) => {
+      const card = cards.get(id);
+      return card ? [card.el, card.label.el] : [];
+    },
+  });
+
+  /** Tells which song's connections stand out now: the one the mouse is on or, after a key, the focused one. Never while things move. */
+  function relate(): void {
+    const focused = byKeys ? cards.get(focusedKey() ?? '') : undefined;
+    const card = clock || dragging || zooming || fingers ? null
+      : byKeys ? (focused?.el.matches(':focus-visible') ? focused : null)
+      // A hand that shakes while it presses is still on its song.
+      : mouse ? down?.card ?? hovered : null;
+    links.show(card?.node.id ?? null);
+    // 누르기 전 미리 보기: only a song that a press would record now, and not while it is being pressed.
+    effect.aim(card && !down && !locked && card.look === 'song' && !card.leaving && !card.node.latest && !pendingIds.has(card.node.id) ? card.node.id : null);
+  }
+
+  /** The song whose light starts when the scene stands still. */
+  let flowNext: string | null = null;
+  function sendFlow(id: string): void {
+    flowNext = clock ? id : null;
+    if (clock) return;
+    if (cards.get(id)?.look !== 'rec') return flow.stop();
+    flow.play(pathTo(new Map(scene.nodes.map((n) => [n.id, n])), id));
   }
 
   function showFocused(): void {
@@ -1050,10 +1295,11 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
 
   function showTooltip(card: Card): void {
     if (clock || card.leaving) return hideTooltip();
-    if (card.look === 'me') tooltip.replaceChildren(h('strong', {}, name()), h('span', { class: 'state' }, '누르면 내 취향 요약을 봐요'));
+    if (card.look === 'me') tooltip.replaceChildren(h('strong', {}, name()), locked ? '' : h('span', { class: 'state' }, '누르면 내 취향 요약을 봐요'));
     else {
       const { title, artist } = song(card.node.id);
-      tooltip.replaceChildren(h('strong', {}, title), h('span', {}, artist), ...statesOf(card).map((state) => h('span', { class: 'state' }, state)));
+      const kind = genre?.(card.node.id);
+      tooltip.replaceChildren(h('strong', {}, title), h('span', {}, artist), kind ? h('span', { class: 'genre' }, kind) : '', ...statesOf(card).map((state) => h('span', { class: 'state' }, state)), effect.line(card.node.id) ?? '');
     }
     tooltip.hidden = false;
     placeTooltip(card);
@@ -1062,7 +1308,9 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
   function placeTooltip(card: Card): void {
     const half = tooltip.offsetWidth / 2;
     const y = card.sy;
-    const gap = sizeOf(card).height / 2 + 10;
+    // Beside the size the song will have, so that the tooltip does not move while the song grows.
+    const full = card === grownCard() ? restWidth(card) * hoverScale(restWidth(card)) : 0;
+    const gap = Math.max(sizeOf(card).height, full) / 2 + 10;
     const x = Math.min(Math.max(card.sx, half + 4), frame.clientWidth - half - 4);
     const fitsAbove = y - gap - tooltip.offsetHeight >= 0;
     tooltip.style.left = `${x}px`;
@@ -1085,11 +1333,18 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       selected = id;
       cards.forEach(markSelected);
       markPaths();
+      if (flow.target !== id) flow.stop();
+      if (flowNext !== id) flowNext = null;
     },
+    /** 추천 흐름: a light runs from ME to this recommended song, once; again when it is called again. After a scene animation, if one runs. */
+    flow: sendFlow,
+    /** 소리 물결: what the preview player plays right now (null: nothing). */
+    sound: ripple.sound,
     /** Marks exactly these songs as pressed while their recommendations are being looked for: their outlines pulse. */
     pending(ids: ReadonlySet<string>): void {
       const before = pendingIds;
       pendingIds = new Set(ids);
+      effect.clear();
       for (const card of cards.values()) {
         const { id } = card.node;
         // The song that was the latest one is an earlier listen while newer ones wait.
@@ -1097,6 +1352,8 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
       }
       if (hovered && !tooltip.hidden) showTooltip(hovered);
     },
+    /** Glides back to the first view, whatever the view is now. The songs do not change. */
+    goHome,
     /** Brings a song into view when the tree is zoomed in. */
     reveal(id: string): void {
       const node = scene.nodes.find((n) => n.id === id);
@@ -1115,6 +1372,29 @@ export function createTree({ song, name, reason, onPress, onResize, isNarrow }: 
     setGroups(list: readonly GenreGroup[]): void {
       groups.set(list, scene);
       groups.follow(view);
+      markArea();
+    },
+    /** 장르 영역 누르기: glides to the area of this genre that holds the most of these songs. False when the scene has none. */
+    showArea(genre: GenreId, ids: readonly string[] = []): boolean {
+      const group = groups.of(genre, ids);
+      if (group) showArea(group);
+      return group !== null;
+    },
+    /** The genre whose area fills the view; null since the person moved the view. */
+    area: (): GenreId | null => wish.area?.genre ?? null,
+    /** After a new scene that kept the view: while an area fills the view it goes on doing so. */
+    refitArea(): void {
+      const group = wish.area && groups.of(wish.area.genre, wish.area.ids);
+      if (group && !sameView(fitView(group, scene), wish.at!, 8, 0.03)) showArea(group);
+    },
+    /** 취향 되감기: songs and areas cannot be pressed and say so. */
+    lock(on: boolean): void {
+      if (locked === on) return;
+      locked = on;
+      effect.clear();
+      setAttrs(canvas, { 'data-locked': on });
+      for (const card of cards.values()) card.el.setAttribute('aria-label', describe(card));
+      markArea();
     },
     /** Where ME is on the screen. */
     myPlace(): { x: number; y: number; size: number } | null {

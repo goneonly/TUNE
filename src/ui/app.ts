@@ -1,22 +1,31 @@
 /** Holds the state and connects storage, sign-up, calculation, graph, panel and search. The songs come from the server (design doc 7). */
 import { isAbort, toApiError } from '../api/client';
 import type { Api, ApiError, PoolResponse, SongBrief } from '../api/types';
-import { createRecommender, genreShares, hasFeedback, listenRecap, moveSong, removeSong, restoreSong } from '../core/index';
-import { DEFAULT_SETTINGS, MAX_FEEDBACK, ME, NO_FEEDBACK, type Feedback, type Recommender, type Result, type Song } from '../core/types';
+import {
+  CATEGORY_ENOUGH, CATEGORY_LEAST, countOfGenre, createRecommender, genreShares, hasFeedback, listenRecap, moveSong, removeSong, restoreSong, topCategories, withGenreSongs,
+} from '../core/index';
+import { DEFAULT_SETTINGS, MAX_FEEDBACK, ME, NO_FEEDBACK, type Feedback, type GenreId, type Recommender, type Result, type Song } from '../core/types';
 import { coverSrc, type KnownSong } from './art';
 import { createFinalPick } from './carousel';
+import { CATEGORY_TEXTS, createCategoryBar } from './category';
 import { createConnectDialog } from './connect';
 import { h, setAttrs } from './dom';
 import { emptied, listensOf, type Link } from './listens';
+import { mainGenres, type GenreGroup } from '../core/groups';
+import { genreText } from '../core/small-genres';
 import { createLogo } from './logo';
 import { createGroupLegend, createGroupToggle, groupsOfScene, readGroupsOn, writeGroupsOn } from './groups';
 import { createDeleteDialog, createMenu } from './menu';
 import { createPanel, type Formula, type Page } from './panel';
 import { createPlayBar, liftAbove, PLAYBAR_TEXTS, type PlayBar } from './playbar';
 import { createRecapView, RECAP_TEXTS } from './recap';
+import { effectOf } from './preview-effect';
+import { createRewind, REWIND_TEXTS } from './rewind';
+import { clearRecaps } from './recap-store';
+import { createPlatformRecap } from './platform-recap';
 import { createPlatformDialog, currentPlatform, PLATFORM_MENU_TEXT, platformMessage, showPlatformInMenu } from './platform-menu';
-import type { PreviewNow } from './preview';
-import { reasonText, tasteOf, type Profile } from './profile';
+import { PREVIEW_TEXTS, type PreviewNow } from './preview';
+import { genreLabel, reasonText, tasteOf, type Profile } from './profile';
 import { createSearch } from './search';
 import { buildScene, type Scene } from './select';
 import { createSignup } from './signup';
@@ -107,8 +116,8 @@ function createNotice(className: string, hide: () => void) {
   };
 }
 
-/** The small message above the graph while songs are looked for. It stays away when the answer is quick. */
-function createWorking() {
+/** The small message above the graph while songs are looked for. It stays away when the answer is quick. onText: what it says now, null for nothing. */
+function createWorking(onText: (text: string | null) => void) {
   const text = h('span');
   const el = h('div', { class: 'working', role: 'status', hidden: true }, h('i', { 'aria-hidden': 'true' }), text);
   let showTimer: ReturnType<typeof setTimeout> | undefined;
@@ -116,7 +125,10 @@ function createWorking() {
   let message = '';
   let long = false;
   let running = false;
-  const write = () => { text.textContent = long ? TEXTS.workingLong : message; };
+  const write = () => {
+    text.textContent = long ? TEXTS.workingLong : message;
+    onText(text.textContent);
+  };
   /** A new message is a new search: only from then on does it count as taking long. */
   const change = (next: string) => {
     message = next;
@@ -143,6 +155,7 @@ function createWorking() {
       clearTimeout(longTimer);
       running = false;
       el.hidden = true;
+      onText(null);
     },
   };
 }
@@ -155,6 +168,16 @@ type Outcome = { kind: 'ok'; pool: PoolResponse } | { kind: 'failed'; error: Api
 export function startApp(root: HTMLElement, api: Api): void {
   /** The calculation over the latest pool; null until the first one has come. */
   let recommender: Recommender | null = null;
+  /** '추천 카테고리': the genre whose five songs are shown; null for 종합. Not saved. */
+  let category: GenreId | null = null;
+  /** The category was chosen by a press on its genre area: the view lies on that area and goes along with the next choice. */
+  let byArea = false;
+  /** The calculation over the latest pool with more songs of a genre, for the genres the server was asked about. */
+  const views = new Map<GenreId, Recommender>();
+  /** What the shown results are calculated with. 종합 always uses the pool as it came. */
+  const engine = (): Recommender | null => (category && views.get(category)) || recommender;
+  /** The main genre of every song that can be drawn: those of the pool and those of the pool of the chosen category. */
+  const genresNow = () => new Map([recommender, engine()].flatMap((from) => (from ? [...mainGenres(from.songs)] : [])));
   /** Every song seen so far, never forgotten: the names of songs that are fading out come from here. */
   const known = new Map<string, KnownSong>();
   const song = (id: string): KnownSong => known.get(id) ?? { id, title: '알 수 없는 노래', artist: UNKNOWN_ARTIST };
@@ -162,6 +185,11 @@ export function startApp(root: HTMLElement, api: Api): void {
   // The cover, the album and the length come along when the screen knows them (art.ts); a pool's song has them all.
   const remember = ({ id, title, artist, cover, album, releaseDate, lengthMs }: KnownSong) =>
     known.set(id, { id, title, artist: artistLabel(artist), ...(cover ? { cover } : {}), album, releaseDate, lengthMs });
+  /** "팝 · 댄스 팝" for a song of the pool; null when its genre is unknown. */
+  const genreOf = (id: string) => {
+    const found = engine()?.songs.get(id) ?? recommender?.songs.get(id);
+    return found ? genreText(found.tags, genresNow().get(id)) : null;
+  };
   const songName = (id: string) => `${song(id).title}, ${song(id).artist}`;
   const storage = () => window.localStorage;
 
@@ -202,17 +230,44 @@ export function startApp(root: HTMLElement, api: Api): void {
   const problem = createNotice('notice problem', hideProblem);
   const notices = h('div', { class: 'notices' }, notice.el, problem.el);
   const live = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
-  const working = createWorking();
+  const working = createWorking((text) => panel.looking(lookingFor === null ? null : text));
   const startup = createStartup(() => void boot('none', null));
   const legend = createLegend();
+  const bar = createCategoryBar((genre) => chooseCategory(genre));
   const groupToggle = createGroupToggle(groupsOn, (on) => {
     groupsOn = on;
     writeGroupsOn(storage, on);
     showGroups();
   });
 
+  /** 취향 되감기 (rewind.ts): how the graph and the five were after fewer listens. Only a view. */
+  const rewind = createRewind({
+    describe(n) {
+      const id = basis()[n - 1]!;
+      return { text: REWIND_TEXTS.step(n, song(id).title, song(id).artist), missing: !engine()?.songs.has(id) };
+    },
+    onOpen: openRewind,
+    onNothing: () => showNotice(REWIND_TEXTS.none, TEXTS.close),
+    onStep: () => {
+      recalculate();
+      render('adjust', 'zoom');
+    },
+    onRest: () => announce(summary()),
+    onClose: closeRewind,
+  });
+  /** The listens that the shown results are calculated for: those of basis(), or while rewinding only the first of them. */
+  const seen = () => (rewind.on ? basis().slice(0, rewind.at) : basis());
+
   const tree = createTree({
-    song, onPress, onResize, isNarrow,
+    onArea: pressArea,
+    effect(id) {
+      // Not while an answer is on its way: the five are about to change anyway. The old formula is not asked.
+      const from = engine();
+      if (!profile || !results || !from || owed || rewind.on || formula !== 'new') return null;
+      const next = from.recommend(profile, listensOf(appendListen(base, id), link), settings, restoreSong(feedback, id), ...(category ? [category] : []));
+      return effectOf(results.new.recommendations, next.recommendations);
+    },
+    song, onPress, onResize, isNarrow, genre: genreOf,
     name: () => profile?.name ?? '',
     reason: (id) => {
       const mine = shown()?.tasteSongs.find((s) => s.id === id);
@@ -227,12 +282,16 @@ export function startApp(root: HTMLElement, api: Api): void {
   let playBar: PlayBar | null = null;
   /** The song whose start was last announced, so that the ticks of the same preview are not announced again. */
   let announcedPreview: string | null = null;
+  /** Songs whose covers the browser had when the rewind began. It asks for no others: it sends nothing, not even to this computer's server. */
+  let covered = new Set<string>();
   const panel = createPanel({
-    song,
+    song: (id) => (rewind.on && !covered.has(id) ? { ...song(id), cover: false } : song(id)), genre: genreOf, categories: bar.el,
     onSelect(id, from) {
+      if (rewind.on) return;
       if (from !== formula) showFormula(from, id);
       else showDetails(id);
       tree.reveal(id);
+      tree.flow(id);
       panel.focus();
     },
     onBack() {
@@ -240,10 +299,15 @@ export function startApp(root: HTMLElement, api: Api): void {
       showList();
       panel.focus(last ?? undefined);
     },
-    onMe: () => { showMe(); panel.focus(); },
+    onMe: () => {
+      if (rewind.on) return;
+      showMe();
+      panel.focus();
+    },
     onRetake: retake,
     onFormula: (next) => showFormula(next),
     onCompare(on) {
+      if (rewind.on) return;
       compare = on;
       if (!on) formula = 'new';
       page = 'list';
@@ -258,6 +322,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       panel.focus();
     },
     onSetting(key, value) {
+      if (rewind.on) return;
       settings = { ...settings, [key]: value };
       persist();
       recalculate();
@@ -268,7 +333,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     onRemove: removeRec,
     // The 10-second preview (design doc 13). Pressing play is not a listen: nothing here touches the history.
     preview: api.preview ? (id, signal) => api.preview!(id, signal) : undefined,
-    onPreview: (now) => paintBar(now),
+    onPreview: (now) => { paintBar(now); tree.sound(now); },
     onPreviewMessage: (text) => playBar?.message(text),
   });
   const search = createSearch({
@@ -278,6 +343,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       return isRecommended(id) ? '추천 중' : id === heard.at(-1) ? '방금 들은 곡' : heard.includes(id) ? '들음' : '';
     },
     onPick(brief) {
+      backToNow();
       if (!known.has(brief.id)) remember(brief);
       if (isRecommended(brief.id)) {
         showDetails(brief.id);
@@ -286,14 +352,21 @@ export function startApp(root: HTMLElement, api: Api): void {
     },
   });
   const menu = createMenu([
-    { text: '내 취향 보기', onPick: () => { showMe(); bringPanel(); panel.focus(); } },
+    { text: '내 취향 보기', onPick: () => { backToNow(); showMe(); bringPanel(); panel.focus(); } },
     { text: '연동하기', onPick: () => connect.open() },
     { text: PLATFORM_MENU_TEXT, onPick: () => platforms.open() },
     { text: RECAP_TEXTS.menu, onPick: () => recapView.open() },
     { text: '취향 다시 고르기', onPick: retake },
     { text: '기록 지우기', onPick: clearHistory },
     { text: '프로필 삭제', onPick: () => dialog.open(), danger: true },
-  ]);
+  ], {
+    // Where the data comes from: the licences ask for it to be shown (README, 데이터와 라이선스).
+    text: '자세히',
+    lines: [
+      '함께 들은 데이터: ListenBrainz', '태그: MusicBrainz (CC BY-NC-SA 3.0)', '앨범 표지: Cover Art Archive',
+      ...(api.preview ? [PREVIEW_TEXTS.credit] : []),
+    ],
+  });
   const dialog = createDeleteDialog(deleteProfile);
   const connect = createConnectDialog({
     returnTo: () => menu.toggle,
@@ -302,7 +375,19 @@ export function startApp(root: HTMLElement, api: Api): void {
     onImported: (next, songs) => changeLink(next, songs),
     onDisconnect: () => changeLink(null),
   });
-  const recapView = createRecapView({ read: () => listenRecap(counted(), heardSongs), returnTo: () => menu.toggle });
+  /** While a platform is connected the recap is only about what that platform reports (docs/impl/v2/2-platform-recap.md). */
+  const platformRecap = api.platformRecap ? createPlatformRecap({
+    account: () => (link ? { platform: link.platform, user: link.user, name: 'ListenBrainz' } : null),
+    ask: (request, signal) => api.platformRecap!(request, signal),
+    storage,
+    onChange: () => recapView.refresh(),
+  }) : undefined;
+  const recapView = createRecapView({ read: () => listenRecap(counted(), heardSongs), returnTo: () => menu.toggle, platform: platformRecap });
+  /** What the platform reported goes with the connection, with the listens and with the profile. */
+  function forgetPlatformRecap(): void {
+    clearRecaps(storage);
+    platformRecap?.forget();
+  }
   const platforms = createPlatformDialog({
     current: () => currentPlatform(profile),
     onChoose(id) {
@@ -315,13 +400,23 @@ export function startApp(root: HTMLElement, api: Api): void {
     returnTo: () => menu.toggle,
   });
 
+  /** The logo brings the graph back to the first view. It changes nothing else. */
+  const brand = h('button', { type: 'button', 'aria-label': 'TUNE, 그래프를 가운데로' }, createLogo(), 'TUNE');
+  brand.addEventListener('click', () => {
+    if (app.inert) return;
+    tree.goHome();
+    // On a phone the graph may have scrolled away.
+    if (isNarrow() && window.scrollY > 0) window.scrollTo({ top: 0, behavior: isStill() ? 'auto' : 'smooth' });
+  });
+  /** The row below the graph; the rewind stands in its place. */
+  const belowTree = h('div', { class: 'below-tree' },
+    h('p', { class: 'rule' }, '회색 노래를 누르면 들은 곡으로 기록하고, 빨간 노래를 누르면 추천된 까닭을 보여줘요.'),
+    legend, groupToggle, rewind.button, tree.controls);
+  const treeArea = h('section', { class: 'tree-area', 'aria-label': '추천 그래프' }, tree.el, belowTree, rewind.el);
   const app = h('div', { class: 'app', hidden: true },
-    h('header', {}, h('div', { class: 'brand' }, createLogo(), h('h1', { title: 'Taste Understanding through Neural Engineering' }, 'TUNE')), search, menu.el),
+    h('header', {}, h('h1', { class: 'brand', title: 'Taste Understanding through Neural Engineering' }, brand), search, menu.el),
     h('main', {},
-      h('section', { class: 'tree-area', 'aria-label': '추천 그래프' }, tree.el,
-        h('div', { class: 'below-tree' },
-          h('p', { class: 'rule' }, '회색 노래를 누르면 들은 곡으로 기록하고, 빨간 노래를 누르면 추천된 까닭을 보여줘요.'),
-          legend, groupToggle, tree.controls)),
+      treeArea,
       panel.el),
     dialog.el, connect.el, platforms.el, recapView.el, finalPick.el);
   /** The play bar at the bottom shows and controls the 10-second preview (backlog 7). Without previews there is none. */
@@ -341,6 +436,9 @@ export function startApp(root: HTMLElement, api: Api): void {
   let quiet: ReturnType<typeof setTimeout> | undefined;
   /** The pool on the screen is not the one for the present state: a new one is being asked for, or has to be. */
   let owed = false;
+  /** The genre of the request that is on its way, and whether that request is only about more songs of the genre. */
+  let askedGenre: GenreId | null = null;
+  let lookingFor: GenreId | null = null;
   /** While the first pool of a screen (start, sign-up) is waited for: asks for it again. That screen then does the rest. */
   let opening: (() => void) | null = null;
 
@@ -350,6 +448,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     run++;
     request?.abort();
     request = null;
+    lookingFor = null;
   }
 
   /** Asks for a pool for the profile and the history as they are now. An earlier request is cancelled. */
@@ -358,9 +457,12 @@ export function startApp(root: HTMLElement, api: Api): void {
     const mine = new AbortController();
     request = mine;
     const number = run;
+    askedGenre = category;
     try {
       const removed = feedback.removed.slice(-MAX_FEEDBACK);
-      const pool = await api.pool({ taste: tasteOf(profile!), history: counted(), ...(removed.length > 0 ? { removed } : {}) }, mine.signal);
+      const pool = await api.pool({
+        taste: tasteOf(profile!), history: counted(), ...(removed.length > 0 ? { removed } : {}), ...(category ? { genre: category } : {}),
+      }, mine.signal);
       return number === run ? { kind: 'ok', pool } : { kind: 'stale' };
     } catch (error) {
       return number !== run || isAbort(error) ? { kind: 'stale' } : { kind: 'failed', error: toApiError(error) };
@@ -369,11 +471,15 @@ export function startApp(root: HTMLElement, api: Api): void {
     }
   }
 
+  const datasetOf = (pool: PoolResponse) => ({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations });
+
   /** Makes the pool the one that everything is calculated from. False when it cannot be used. */
   function install(pool: PoolResponse): boolean {
     let next: Recommender;
+    let view: Recommender | null;
     try {
-      next = createRecommender({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations });
+      next = createRecommender(datasetOf(pool));
+      view = genreView(pool);
     } catch {
       return false;
     }
@@ -381,7 +487,20 @@ export function startApp(root: HTMLElement, api: Api): void {
     heardSongs = new Map([...[...heardSongs].filter(([id]) => counted().includes(id)), ...pool.songs.map((s) => [s.id, s] as const)]);
     recommender = next;
     degraded = pool.degraded;
+    views.clear();
+    keepView(pool, view ?? next);
     return true;
+  }
+
+  /** The calculation over a pool with the songs that came for its genre; null when none came. */
+  const genreView = (pool: PoolResponse) => (pool.genre?.songs.length ? createRecommender(withGenreSongs(datasetOf(pool), pool.genre)) : null);
+
+  /** From now on `view` answers for the genre of this pool, and all its songs are known by name (the pool may be a newer one than that of 종합). */
+  function keepView(pool: PoolResponse, view: Recommender): void {
+    if (!pool.genre) return;
+    [...pool.songs, ...pool.genre.songs].forEach(remember);
+    if (pool.genre.songs.length) heardSongs = new Map([...heardSongs, ...pool.genre.songs.map((s) => [s.id, s] as const)]);
+    views.set(pool.genre.id, view);
   }
 
   /** The first pool, at the start and after another tab signed up. */
@@ -405,7 +524,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** Marks the pressed songs, all of them, and the list that is about to change. */
   function showPending(): void {
     tree.pending(new Set(pending.map(({ id }) => id)));
-    panel.busy(owed);
+    panel.busy(owed || lookingFor !== null);
   }
 
   function workingText(): string {
@@ -445,6 +564,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     if (out.kind === 'stale') return;
     if (out.kind === 'failed') return refreshFailed(out.error, keepView);
     if (!install(out.pool)) return refreshFailed({ code: 'bad_response', message: TEXTS.badAnswer }, keepView);
+    leaveRewind();
     const { kept, gone } = settle((id) => out.pool.missing.includes(id));
     const several = kept.length + gone.length > 1;
     recalculate();
@@ -468,8 +588,8 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** No new pool: pressed songs that the present pool has count with it, the others are taken back. */
   function refreshFailed(error: ApiError, keepView: KeepView): void {
-    const { songs } = recommender!;
-    const { kept, gone } = settle((id) => !songs.has(id));
+    backToNow();
+    const { kept, gone } = settle((id) => !recommender!.songs.has(id) && !engine()!.songs.has(id));
     if (kept.length || gone.length) {
       recalculate();
       render(kept.length ? 'listen' : 'adjust', 'zoom');
@@ -490,6 +610,134 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   const titles = (ids: string[]) => ids.map((id) => song(id).title);
+
+  // ---- 추천 카테고리 (docs/impl/v2/1-category-recs.md) -------------------------
+
+  /** Everything follows the choice at once: the five, the red songs and lines, the reasons, the cards and the play bar. */
+  function chooseCategory(next: GenreId | null, area: readonly string[] | null = null): void {
+    if (!profile || !recommender || rewind.on) return;
+    // The view lies on the area of the genre before: it goes on to the next one, or back to the first view.
+    const moves = area !== null || (next === null ? byArea : tree.area() !== null);
+    if (next === category) {
+      if (next === null && byArea) tree.goHome();
+      if (next === null) byArea = false;
+      return;
+    }
+    category = next;
+    byArea = next !== null && (byArea || area !== null);
+    panel.hold();
+    resetView();
+    problem.close();
+    recalculate();
+    render('adjust', true);
+    if (moves && !(next && tree.showArea(next, area ?? []))) tree.goHome();
+    announce(`${CATEGORY_TEXTS.shown(next && genreLabel(next))} ${summary()}`);
+    askGenre();
+  }
+
+  /** 장르 영역 누르기 (area-press.ts): the area fills the view and its genre is chosen; pressed again, back to 종합 and the first view. */
+  function pressArea({ genre, ids }: GenreGroup): void {
+    if (!profile || !recommender || rewind.on) return;
+    if (compare) {
+      // The comparison knows no categories: only the view changes.
+      byArea = tree.area() !== genre;
+      if (byArea) tree.showArea(genre, ids);
+      else tree.goHome();
+    } else if (genre === category) {
+      byArea = true;
+      chooseCategory(null);
+    } else chooseCategory(genre, ids);
+  }
+
+  // ---- 취향 되감기 (rewind.ts) ------------------------------------------------
+
+  function openRewind(): void {
+    const listens = basis();
+    const from = engine();
+    if (!profile || !results || !from || !listens.length) return;
+    const other = compare || formula !== 'new';
+    covered = new Set([...panel.el.querySelectorAll<HTMLElement>('.recommendations > .recs .rec-row')]
+      .filter((row) => (row.querySelector<HTMLImageElement>('.cover-art')?.naturalWidth ?? 0) > 0).map((row) => row.dataset.id!));
+    resetView();
+    rewind.open(listens.length, new Set(listens.filter((id) => !from.songs.has(id))).size);
+    showRewind(true);
+    if (other) recalculate();
+    render(other ? 'adjust' : null, 'zoom');
+    rewind.focus();
+    announce(REWIND_TEXTS.opened);
+  }
+
+  function showRewind(on: boolean): void {
+    belowTree.hidden = on;
+    treeArea.classList.toggle('rewinding', on);
+    tree.lock(on);
+    bar.lock(on);
+    finalPick.button.inert = on;
+  }
+
+  /** Ends the rewind without drawing: for whoever calculates and draws right after. False when there was none. */
+  function leaveRewind(): boolean {
+    if (!rewind.on) return false;
+    const had = rewind.close();
+    showRewind(false);
+    if (had) rewind.button.focus({ preventScroll: true });
+    return true;
+  }
+
+  /** Ends the rewind and shows the present again; nothing without one. */
+  function backToNow(): void {
+    if (!leaveRewind()) return;
+    recalculate();
+    render('adjust', 'zoom');
+  }
+
+  function closeRewind(): void {
+    backToNow();
+    rewind.button.focus({ preventScroll: true });
+    announce(`${REWIND_TEXTS.closed} ${summary()}`);
+  }
+
+  /**
+   * Asks for more songs of the chosen genre when fewer than `least` are left to recommend: at the choice when the present pool has few,
+   * and later only when there are not even five any more. What was asked for another genre stops.
+   */
+  function askGenre(least = category && views.has(category) ? CATEGORY_LEAST : CATEGORY_ENOUGH): void {
+    if (lookingFor) {
+      cancelPool();
+      working.end();
+      showPending();
+    }
+    if (!profile || !recommender || opening) return;
+    // A new pool is owed anyway. It brings the genre along: a request that does not know it yet is replaced, the quiet time goes on.
+    if (owed) {
+      if (request && category && askedGenre !== category) void refresh(true);
+      return;
+    }
+    if (category && countOfGenre(engine()!.songs, category, new Set([...basis(), ...feedback.removed])) < least) void lookForGenre(category);
+  }
+
+  /** The answer brings a whole pool too, but only the genre takes it: 종합 stays as it was. */
+  async function lookForGenre(genre: GenreId): Promise<void> {
+    const answer = requestPool();
+    lookingFor = genre;
+    showPending();
+    working.begin(CATEGORY_TEXTS.looking(genreLabel(genre)));
+    const out = await answer;
+    if (out.kind === 'stale') return;
+    lookingFor = null;
+    working.end();
+    showPending();
+    if (out.kind === 'ok') backToNow();
+    try {
+      if (out.kind === 'ok') keepView(out.pool, genreView(out.pool) ?? recommender!);
+    } catch {
+      out.kind = 'failed';
+    }
+    if (out.kind !== 'ok') return showProblem(CATEGORY_TEXTS.failed(genreLabel(genre)), () => askGenre());
+    recalculate();
+    render('adjust', true);
+    announce(summary());
+  }
 
   // ---- Sign-up ----------------------------------------------------------
 
@@ -527,6 +775,11 @@ export function startApp(root: HTMLElement, api: Api): void {
         menu.toggle.focus();
         // What was on its way for the graph behind the questions was cancelled too.
         if (owed) void refresh('zoom');
+        else {
+          working.end();
+          showPending();
+          askGenre();
+        }
       },
     });
     signup = { view, isNew: from === null };
@@ -588,6 +841,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   /** Shows the graph of the current profile. After signing up, my circle moves from `start` into the middle and the branches grow out of it. */
   function enter(motion: Motion, start: DOMRect | null = null): void {
     app.hidden = false;
+    category = null;
     resetView();
     recalculate();
     render(motion);
@@ -604,6 +858,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function retake(): void {
+    backToNow();
     openSignup(profile);
   }
 
@@ -615,6 +870,7 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** Back to the very beginning, here or because another tab deleted the profile. */
   function forget(): void {
+    leaveRewind();
     cancelPool();
     base = [];
     pending = [];
@@ -634,10 +890,13 @@ export function startApp(root: HTMLElement, api: Api): void {
     panel.player?.stop();
     profile = null;
     link = null;
+    forgetPlatformRecap();
     feedback = NO_FEEDBACK;
     settings = { ...DEFAULT_SETTINGS };
     results = null;
     recommender = null;
+    category = null;
+    views.clear();
     heardSongs = new Map();
     lastScene = null;
     degraded = false;
@@ -649,11 +908,13 @@ export function startApp(root: HTMLElement, api: Api): void {
   // ---- Actions ----------------------------------------------------------
 
   function onPress(id: string, look: Look): void {
+    if (rewind.on) return;
     if (id === ME) {
       showMe();
       bringPanel();
     } else if (look === 'rec' && isRecommended(id)) {
       showDetails(id);
+      tree.flow(id);
       bringPanel();
     } else listen(id);
   }
@@ -734,6 +995,7 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** Clears the listens and the adjustments of the recommendations together: both are a fresh start. */
   function clearHistory(): void {
+    backToNow();
     const adjusted = hasFeedback(feedback);
     const imported = (link?.listens.length ?? 0) > 0;
     if (!recorded().length && !adjusted && !imported) return showNotice('지울 기록이 없어요.', '닫기');
@@ -741,6 +1003,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     feedback = NO_FEEDBACK;
     // The connection stays; only its imported listens go, like the listens pressed here.
     if (link) link = emptied(link);
+    forgetPlatformRecap();
     setHistory([], []);
     offerUndo(adjusted ? TEXTS.clearedAll : TEXTS.cleared, () => {
       // Songs picked and adjustments made after the reset stay, on top of the restored ones.
@@ -762,6 +1025,7 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** Saves the new adjustments and shows the five again at once: no new pool is needed. */
   function adjust(next: Feedback): void {
+    leaveRewind();
     feedback = next;
     persist();
     recalculate();
@@ -769,9 +1033,10 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function moveRec(id: string, step: -1 | 1): void {
+    if (rewind.on) return;
     const order = results?.new.recommendations.map((r) => r.id) ?? [];
     // The latest listen is kept with the move: until the next listen the two songs keep the ranks given here.
-    const next = moveSong(feedback, order, id, step, Date.now(), basis().at(-1) ?? null);
+    const next = moveSong(feedback, order, id, step, Date.now(), basis().at(-1) ?? null, category);
     if (next === feedback) return;
     adjust(next);
     const rank = results?.new.recommendations.find((r) => r.id === id)?.rank;
@@ -780,13 +1045,27 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function removeRec(id: string): void {
+    if (rewind.on) return;
     const order = results?.new.recommendations.map((r) => r.id) ?? [];
     const next = removeSong(feedback, id);
     if (next === feedback) return;
+    const [from, before] = [recommender, new Map(views)];
     adjust(next);
     panel.focusTool(id, 'remove', order.indexOf(id));
+    // Several songs taken out of one genre: the server has more of it.
+    askGenre(CATEGORY_LEAST);
     offerUndo(TEXTS.removed(song(id).title), () => {
+      // Songs of a genre that were asked for meanwhile came without this one: what was there before has it.
+      if (recommender === from) {
+        for (const [genre, view] of views) {
+          if (view.songs.has(id)) continue;
+          const earlier = before.get(genre);
+          if (earlier?.songs.has(id)) views.set(genre, earlier);
+          else views.delete(genre);
+        }
+      }
       adjust(restoreSong(feedback, id));
+      askGenre();
       panel.focusTool(id, 'remove');
       announce(`${TEXTS.restored(song(id).title)} ${summary()}`);
     });
@@ -794,6 +1073,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function setHistory(nextBase: string[], nextPending: Press[]): void {
+    leaveRewind();
     base = nextBase;
     pending = nextPending;
     resetView();
@@ -805,8 +1085,10 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /** After an import or a disconnect: the listens that count changed, so the results and the pool follow. */
   function changeLink(next: Link | null, songs: SongBrief[] = []): void {
+    backToNow();
     for (const brief of songs) if (!known.has(brief.id)) remember(brief);
     const before = JSON.stringify(counted());
+    if (link?.user !== next?.user) forgetPlatformRecap();
     link = next;
     persist();
     if (!profile || !recommender) return;
@@ -839,8 +1121,11 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   function recalculate(): void {
-    if (!profile || !recommender) return;
-    results = { new: recommender.recommend(profile, basis(), settings, feedback), old: compare ? recommender.recommendOld(basis(), feedback) : null };
+    const from = engine();
+    if (!profile || !recommender || !from) return;
+    results = { new: from.recommend(profile, seen(), settings, feedback, ...(category ? [category] : [])), old: compare ? recommender.recommendOld(seen(), feedback) : null };
+    // Counted like the genres of the recap. Songs that still wait for their pool count when it has come, like everywhere else.
+    bar.update(topCategories(listenRecap(basis(), heardSongs).genres.map((g) => g.key as GenreId), profile.genres, category), category);
     // The details always belong to a song that is red right now.
     if (selected !== null && !isRecommended(selected)) {
       selected = null;
@@ -856,24 +1141,34 @@ export function startApp(root: HTMLElement, api: Api): void {
     menu.update(profile.name, counted().length);
     connect.refresh();
     showPlatformInMenu(menu.el, profile.platform);
-    panel.update({ page, profile, history: basis(), compare, formula, results, selected, settings, degraded });
+    panel.update({
+      page, profile, history: seen(), compare, formula, results, selected, settings, degraded, category: category && genreLabel(category),
+      rewound: rewind.on ? REWIND_TEXTS.panel(rewind.at) : null,
+    });
+    rewind.available(basis().length > 0);
+    bar.reveal(category);
     tree.select(selected);
-    finalPick.update(results.new.recommendations.map((r) => recommender?.songs.get(r.id)).filter((s): s is NonNullable<typeof s> => !!s));
+    // The cards stay those of now; their button rests while rewinding.
+    if (!rewind.on) finalPick.update(results.new.recommendations.map((r) => engine()?.songs.get(r.id)).filter((s): s is NonNullable<typeof s> => !!s), category && genreLabel(category));
     // '내 음악 취향' below the cards: the same weights as the new formula (core/shares.ts).
-    if (recommender) finalPick.updateTaste(genreShares(profile, recommender.songs, basis(), settings, results.new.tasteWeight));
+    if (recommender && !rewind.on) finalPick.updateTaste(genreShares(profile, recommender.songs, basis(), settings, results.new.tasteWeight));
     paintBar(panel.player?.now ?? null);
     recapView.refresh();
     if (motion === null) return;
+    if (keepView === false) byArea = false;
     const size = viewport();
     drawnSize = `${size.width}x${size.height}`;
-    lastScene = buildScene(shown()!, basis(), size);
+    // Songs of one genre lie together as far as the lines allow, whether or not the genre areas are switched on.
+    lastScene = buildScene(shown()!, seen(), size, genresNow());
     tree.update(lastScene, motion, keepView);
     showGroups();
+    if (keepView === true) tree.refitArea();
   }
 
   /** The genre areas behind the songs of the drawn scene (groups.ts); none when switched off. */
   function showGroups(): void {
-    tree.setGroups(groupsOn && lastScene && recommender ? groupsOfScene(lastScene, recommender.songs) : []);
+    const from = engine();
+    tree.setGroups(groupsOn && lastScene && from ? groupsOfScene(lastScene, from.songs) : []);
   }
 
   function isNarrow(): boolean {
@@ -945,7 +1240,7 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   function summary(): string {
     const recs = shown()?.recommendations ?? [];
-    return recs.length ? `추천 ${recs.length}곡: ${recs.map((r) => `${r.rank}위 ${song(r.id).title}`).join(', ')}` : '추천할 곡이 없어요.';
+    return recs.length ? `${category ? `${genreLabel(category)} ` : ''}추천 ${recs.length}곡: ${recs.map((r) => `${r.rank}위 ${song(r.id).title}`).join(', ')}` : '추천할 곡이 없어요.';
   }
 
   function announce(message: string): void {
@@ -992,6 +1287,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     const isFirst = profile === null;
     const changed = isFirst || JSON.stringify([tasteOf(profile!), counted()]) !== JSON.stringify([tasteOf(latest.profile), listensOf(latest.history, latest.link)]);
     ({ profile, settings, feedback } = latest);
+    if (link?.user !== latest.link?.user) platformRecap?.forget();
     link = latest.link ?? null;
     adoptHistory(latest.history);
     if (isFirst) {
@@ -999,6 +1295,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       void boot('none', null);
       return;
     }
+    leaveRewind();
     // Questions that are open here stay open; their answers replace only the profile.
     recalculate();
     render('adjust');

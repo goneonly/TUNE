@@ -2,14 +2,15 @@
 import { createHash } from 'node:crypto';
 import { mainArtist, plain, plainTitle } from '../scripts/select.mjs';
 import type { ArtistBrief, ArtistsResponse, SearchMode, SearchResponse, SongBrief } from '../src/api/types.ts';
-import { GENRES, KOREAN_NAMES } from '../src/core/index.ts';
-import type { GenreId, Taste } from '../src/core/index.ts';
+import { GENRES, readIntent } from '../src/core/index.ts';
+import type { Evidence, GenreId, Taste } from '../src/core/index.ts';
 import type { Catalog } from './catalog.ts';
 import { TTL } from './config.ts';
 import type { ArtistHit, RecordingHit } from './sources.ts';
 import { genresFromTags, searchWords } from './db.ts';
 import { coverKnown } from './covers.ts';
-import type { SongRow } from './db.ts';
+import type { ArtistRow, SongRow } from './db.ts';
+import { artistNamesOf, bothInPart, cutOff, evidenceOf, KOREAN_TO_ENGLISH, namesOfCredit, ONE_LETTER, readingOf, withLatinTitle } from './search-intent.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 
 const MAX_SONGS = 8;
@@ -50,15 +51,6 @@ export function worthSearching(q: string, mode: SearchMode): boolean {
 
 // ---- Korean names of artists: the outside song search only knows the names in Latin letters
 
-const KOREAN_TO_ENGLISH = new Map<string, string>();
-const ENGLISH_TO_KOREAN = new Map<string, string>();
-for (const [english, korean] of Object.entries(KOREAN_NAMES)) {
-  const parts = korean.split(' ');
-  const names = [korean, ...(parts.length <= 2 ? parts : [])].map(plain).filter((name) => [...name].length >= 2);
-  for (const name of names) if (!KOREAN_TO_ENGLISH.has(name)) KOREAN_TO_ENGLISH.set(name, english);
-  ENGLISH_TO_KOREAN.set(plain(english), plain(korean));
-}
-
 /** The query with each known Korean artist name (one word or two) replaced by the artist's name in Latin letters; null when none is. */
 export function withEnglishArtists(q: string): string | null {
   const tokens = q.trim().split(/\s+/).filter((token) => token !== '');
@@ -75,11 +67,7 @@ export function withEnglishArtists(q: string): string | null {
 }
 
 /** Text of an artist credit that a query word may be found in: the credit, and the Korean names of the artists in it. */
-function artistText(credit: string): string {
-  const korean = credit.split(/\s(?:feat\.?|ft\.?|featuring|with|x|&|and)\s|[,;/&]/i)
-    .map((part) => ENGLISH_TO_KOREAN.get(plain(part))).filter((name): name is string => name !== undefined);
-  return [plain(credit), ...korean].join(' ');
-}
+const artistText = (credit: string) => namesOfCredit(credit).join(' ');
 
 /**
  * The key of an outside answer in the store (design doc 4.3): the mode and the query as the service gets it, in
@@ -125,19 +113,37 @@ export function createSearch(catalog: Catalog): SearchService {
     id: row.id, title: row.title, artist: row.artist, ...(coverKnown(row, catalog.now()) ? { cover: true } : {}),
   });
 
+  /** The stored artists that the query names exactly; one that is known by its letter is there even before it is stored. */
+  function artistsNamed(whole: string): (ArtistRow & { listens: number })[] {
+    const known = ONE_LETTER.get(whole);
+    if (!known) return artistNamesOf(whole).flatMap((name) => db.artistsNamed(name));
+    const stored = db.artistsNamed(plain(known.name)).find((row) => row.id === known.id);
+    return [stored ?? { ...known, search: '', genres: null, top_at: null, similar_at: null, listens: 0 }, ...db.artistsNamed(whole)];
+  }
+
+  const isOneLetter = (q: string) => [...plain(q)].length === 1;
+
+  /** Stored songs that hold every word, and those a common word would crowd out: songs of exactly this title, songs of the artist of this name. */
   function localSongs(q: string, english: string | null = null): SongRow[] {
-    const rows = db.searchSongs(searchWords(q), LOCAL_CANDIDATES);
-    if (!english) return rows;
-    const ids = new Set(rows.map((row) => row.id));
-    return [...rows, ...db.searchSongs(searchWords(english), LOCAL_CANDIDATES).filter((row) => !ids.has(row.id))];
+    const whole = plain(q);
+    const found = [
+      ...db.searchSongs(searchWords(q), LOCAL_CANDIDATES), ...(english ? db.searchSongs(searchWords(english), LOCAL_CANDIDATES) : []),
+      ...db.songsTitled(whole, 20),
+    ];
+    // One letter is in the middle of far too many names: only titles that begin with it count, and the artist's own songs.
+    const kept = isOneLetter(q) ? found.filter((row) => readingOf(whole, row).songStart) : found;
+    const own = artistsNamed(whole).flatMap((artist) => db.songsOfArtist(artist.id));
+    return [...new Map([...kept, ...own].map((row) => [row.id, row])).values()];
   }
 
   /**
+   * When the query is a title with its artist (in any order), the songs that match both come first; when it is an artist, its songs.
    * Songs that hold every word of the query come first; then the song itself before covers, remixes and the like
    * (unless the query asks for them); then the exact title (once the artist's words are set aside); then songs whose
    * artist holds the words of the query that the title does not; then the title that starts with it, then more listens.
    */
-  function rankSongs(q: string, rows: SongRow[], alternative?: string | null): SongBrief[] {
+  function rankSongs(q: string, rows: SongRow[], alternative: string | null, intent: string): SongBrief[] {
+    const typed = plain(q);
     const forms = [q, ...(alternative ? [alternative] : [])].map((form) => ({ whole: plain(form), words: searchWords(form) }));
     const keyOf = (row: SongRow) => {
       const title = plain(row.title);
@@ -156,7 +162,9 @@ export function createSearch(catalog: Catalog): SearchService {
         const key = [missing > 0 ? 1 : 0, isVariantSong(row, q) ? 1 : 0, grade === 0 ? 0 : 1, byArtist.length > 0 ? 0 : 1, grade];
         if (!best || compareKeys(key, best) < 0) best = key;
       }
-      return best!;
+      const reading = readingOf(typed, row);
+      const first = intent === 'both' ? reading.both || bothInPart(q, row) : intent === 'artist' ? reading.artist : intent === 'song' ? reading.song : 0;
+      return [first ? 0 : 1, ...best!];
     };
     const ordered = rows.map((row) => ({ row, key: keyOf(row) })).sort((a, b) => {
       return compareKeys(a.key, b.key) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1);
@@ -177,14 +185,15 @@ export function createSearch(catalog: Catalog): SearchService {
     ({ id: row.id, name: row.name, genres: parseGenres(row.genres) });
 
   /** The query is the name of the artist, in Latin letters or (for the artists in KOREAN_NAMES) in Korean. */
-  const isNamed = (name: string, whole: string) => plain(name) === whole || (KOREAN_TO_ENGLISH.has(whole) && plain(KOREAN_TO_ENGLISH.get(whole)!) === plain(name));
+  const isNamed = (row: { id: string; name: string }, whole: string) =>
+    (ONE_LETTER.has(whole) ? ONE_LETTER.get(whole)!.id === row.id || plain(row.name) === whole : artistNamesOf(whole).includes(plain(row.name)));
 
   function rankArtists(q: string, rows: { id: string; name: string; genres: string | null; listens: number; remote?: number }[]) {
     const whole = plain(q);
     const seen = new Set<string>();
     return rows.filter((row) => row.name !== '' && !isPlaceholderArtist(row.name) && !seen.has(row.id) && seen.add(row.id))
       .sort((a, b) =>
-        Number(isNamed(b.name, whole)) - Number(isNamed(a.name, whole))
+        Number(b.id === ONE_LETTER.get(whole)?.id) - Number(a.id === ONE_LETTER.get(whole)?.id) || Number(isNamed(b, whole)) - Number(isNamed(a, whole))
         || (b.listens - a.listens) || (Number(b.genres !== null) - Number(a.genres !== null))
         || ((b.remote ?? 0) - (a.remote ?? 0)) || (a.name < b.name ? -1 : 1))
       // Two MusicBrainz entries with the same name look identical on screen: only the one with more known about it stays.
@@ -192,11 +201,30 @@ export function createSearch(catalog: Catalog): SearchService {
       .slice(0, MAX_ARTISTS_SHOWN).map(artistBrief);
   }
 
-  async function search(q: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse> {
+  /** Nothing is said when nothing speaks for any reading. */
+  const told = (evidence: Evidence) => (Object.values(evidence).some((listens) => listens > 0) ? { evidence } : {});
+
+  /** An artist that is known by this one letter stands before songs of that title. */
+  const weighed = (q: string, evidence: Evidence): Evidence =>
+    (ONE_LETTER.has(plain(q)) ? { ...evidence, artist: Math.max(evidence.artist, evidence.song) } : evidence);
+
+  /** The songs in the order of what the query is for, and what speaks for it. */
+  function songsFor(q: string, rows: SongRow[], alternative: string | null) {
+    const evidence = weighed(q, evidenceOf(q, rows, artistsNamed(plain(q)).length > 0));
+    return { songs: rankSongs(q, rows, alternative, readIntent(evidence).intent), ...told(evidence) };
+  }
+
+  async function search(typed: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse> {
+    const q = withLatinTitle(typed);
     if (!worthSearching(q, mode)) return { songs: [], artists: [] };
     // A known Korean artist name is asked for by its name in Latin letters; what is stored is searched with both.
-    const english = withEnglishArtists(q);
-    const outsideQuery = english ?? q;
+    // A title and an artist without a space between them are looked for as two words. The services are asked that way only when
+    // it is sure ("goosebumps" is no song of Goose): a long Korean name, or a stored song that fits.
+    const named = withEnglishArtists(q);
+    const cut = named === null ? cutOff(q, db) : null;
+    const apart = cut && `${cut.title} ${cut.artist}`;
+    const english = named ?? apart;
+    const outsideQuery = named ?? (apart && (cut.korean || evidenceOf(q, localSongs(q, apart), false).both > 0) ? apart : q);
     const words = searchWords(q);
     // The service also matches on loose spellings and on single alias words ("hype boy" → Bob Dylan via "Boy Dylan",
     // "IU" → Kali Uchis), and its scores are relative (the first is always 100). An artist stays only if a word of the
@@ -214,11 +242,15 @@ export function createSearch(catalog: Catalog): SearchService {
     // What is stored is found by any part of the name; a name that holds a word of the query only in its middle
     // ("iu" in "Kali Uchis") is dropped. A stored artist found by its Korean name stays.
     const midWord = (name: string) => !namesQuery({ name }) && queryWords.some((word) => plain(name).includes(word));
-    const localArtists = [...db.searchArtists(words, 20), ...(english ? db.searchArtists(searchWords(english), 20) : [])]
+    const exact = artistsNamed(plain(q));
+    const beginsWith = (row: ArtistRow) => row.search.split(' ').some((name) => name.startsWith(plain(q)));
+    const localArtists = isOneLetter(q)
+      ? (exact.length > 0 ? exact : db.searchArtists(words, 20).filter(beginsWith)).map((row) => ({ ...row, remote: 0 }))
+      : [...exact, ...db.searchArtists(words, 20), ...(english ? db.searchArtists(searchWords(english), 20) : [])]
       .filter((row) => !midWord(row.name))
       .map((row) => ({ ...row, remote: 0 }));
     if (mode === 'local') {
-      return { songs: rankSongs(q, localSongs(q, english), english), artists: rankArtists(q, localArtists) };
+      return { ...songsFor(q, localSongs(q, english), english), artists: rankArtists(q, localArtists) };
     }
     if (mode === 'songs') {
       let rows = localSongs(q, english);
@@ -227,7 +259,8 @@ export function createSearch(catalog: Catalog): SearchService {
           () => catalog.sources.searchRecordings(outsideQuery, { priority: 'user', signal }));
         db.addNamedSongs(hits);
         const ids = new Set(rows.map((row) => row.id));
-        const extra = [...db.getSongs(hits.map((hit) => hit.id)).values()].filter((row) => !ids.has(row.id) && !row.meta_missing);
+        const extra = [...db.getSongs(hits.map((hit) => hit.id)).values()].filter((row) => !ids.has(row.id) && !row.meta_missing)
+          .filter((row) => !isOneLetter(q) || readingOf(plain(q), row).songStart);
         rows = [...rows, ...extra];
         await catalog.loadListens(rows.map((row) => row.id), 'user', signal);
         rows = [...db.getSongs(rows.map((row) => row.id)).values()];
@@ -235,7 +268,7 @@ export function createSearch(catalog: Catalog): SearchService {
         // The services are out of reach: what we have stored is the answer.
         if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
       }
-      return { songs: rankSongs(q, rows, english), artists: [] };
+      return { ...songsFor(q, rows, english), artists: [] };
     }
     let found = localArtists;
     try {
@@ -255,7 +288,9 @@ export function createSearch(catalog: Catalog): SearchService {
     } catch {
       if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     }
-    return { songs: [], artists: rankArtists(q, found) };
+    const artists = rankArtists(q, found);
+    // An artist that only the outside service knew counts as well, and so does what the song search has stored meanwhile.
+    return { songs: [], artists, ...told(weighed(q, evidenceOf(q, localSongs(q, english), artists.some((a) => isNamed(a, plain(q)))))) };
   }
 
   async function artistSongs(artistId: string, signal?: AbortSignal): Promise<SongBrief[]> {

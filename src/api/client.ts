@@ -1,12 +1,12 @@
 // What the screen uses to talk to the local server (design doc 7.1). Every failure becomes an ApiError or an AbortError;
 // a malformed answer is an error too, never a crash further down.
-import type { CoListen, GenreId, Relation, Song, Taste } from '../core/index.ts';
-import { GENRES, RELATION_KINDS } from '../core/index.ts';
+import type { CoListen, Evidence, GenreId, GenreSongs, Relation, Song, Taste } from '../core/index.ts';
+import { EVIDENCE_KEYS, GENRES, RECAP_KINDS, RECAP_SIZE, RELATION_KINDS } from '../core/index.ts';
 import type {
   Api, ApiError, ArtistBrief, ArtistsResponse, PoolRequest, PoolResponse, SearchMode, SearchResponse, SongBrief,
 } from './types.ts';
-import { ID_PATTERN } from './types.ts';
-import type { ImportedListen, ImportRequest, ImportResponse, PreviewResponse } from './types.ts';
+import { ID_PATTERN, RECAP_PERIODS } from './types.ts';
+import type { ImportedListen, ImportRequest, ImportResponse, PlatformRecap, PreviewResponse, RecapAnswer, RecapRequest } from './types.ts';
 
 /** The client gives up on a request after this long (the server itself answers a pool within 12 seconds). */
 export const CLIENT_TIMEOUT_MS = 20_000;
@@ -82,7 +82,9 @@ const bad = () => new ClientError('bad_response', MESSAGES.badResponse);
 
 function searchResponse(value: unknown): SearchResponse {
   if (!isObject(value) || !isList(value.songs, isSongBrief) || !isList(value.artists, isArtistBrief)) throw bad();
-  return { songs: value.songs, artists: value.artists };
+  const { evidence } = value;
+  if (evidence !== undefined && !(isObject(evidence) && EVIDENCE_KEYS.every((key) => isNumber(evidence[key]) && evidence[key] >= 0))) throw bad();
+  return { songs: value.songs, artists: value.artists, ...(evidence !== undefined ? { evidence: evidence as unknown as Evidence } : {}) };
 }
 
 function artistsResponse(value: unknown): ArtistsResponse {
@@ -95,6 +97,16 @@ function songList(value: unknown): SongBrief[] {
   return value;
 }
 
+function genreSongs(value: unknown): GenreSongs {
+  if (!isObject(value) || !GENRES.some((g) => g.id === value.id) || !isList(value.songs, isSong) || !isList(value.edges, isEdge)
+    || !isList(value.relations, isRelation) || !isObject(value.listenCounts) || !Object.values(value.listenCounts).every(isNumber)
+    || !isList(value.without, isString)) throw bad();
+  return {
+    id: value.id as GenreId, songs: value.songs, edges: value.edges, relations: value.relations,
+    listenCounts: value.listenCounts as Record<string, number>, without: value.without,
+  };
+}
+
 function poolResponse(value: unknown): PoolResponse {
   if (!isObject(value) || !isList(value.songs, isSong) || !isList(value.edges, isEdge) || !isObject(value.listenCounts)
     || !Object.values(value.listenCounts).every(isNumber) || !isList(value.missing, isString)
@@ -105,6 +117,7 @@ function poolResponse(value: unknown): PoolResponse {
     ...(value.relations !== undefined ? { relations: value.relations as Relation[] } : {}),
     listenCounts: value.listenCounts as Record<string, number>,
     missing: value.missing, pendingArtists: value.pendingArtists, degraded: value.degraded,
+    ...(value.genre !== undefined ? { genre: genreSongs(value.genre) } : {}),
   };
 }
 
@@ -125,6 +138,29 @@ function importResponse(value: unknown): ImportResponse {
   if (!isObject(value) || !isList(value.listens, isListen) || !isList(value.songs, isSongBrief) || !isCount(value.found)
     || !isCount(value.missed) || !isCount(value.scanned) || typeof value.degraded !== 'boolean') throw bad();
   return { listens: value.listens, songs: value.songs, found: value.found, missed: value.missed, scanned: value.scanned, degraded: value.degraded };
+}
+
+const isShare = (v: unknown): v is number => isNumber(v) && v >= 0 && v <= 1 + 1e-9;
+const isRecapRow = (v: unknown) => isObject(v) && isString(v.key) && isString(v.label) && (v.sub === null || isString(v.sub)) && isNumber(v.count) && v.count > 0 && isShare(v.share);
+
+/** A platform's recap with the right shape, from the server or from what is stored (recap-store.ts); null otherwise. */
+export function readPlatformRecap(value: unknown): PlatformRecap | null {
+  if (!isObject(value) || !(RECAP_PERIODS as readonly unknown[]).includes(value.period) || (value.source !== 'stats' && value.source !== 'listens')) return null;
+  const { recap } = value;
+  if (!isObject(recap) || !isCount(recap.total) || !isCount(recap.counted) || !isCount(value.songs) || typeof value.capped !== 'boolean'
+    || typeof value.degraded !== 'boolean' || !isShare(value.genreShare) || !isShare(value.eraShare) || !(value.updatedAt === null || isNumber(value.updatedAt))) return null;
+  if (!RECAP_KINDS.every((kind) => { const rows = recap[kind]; return Array.isArray(rows) && rows.length <= RECAP_SIZE && rows.every(isRecapRow); })) return null;
+  return value as unknown as PlatformRecap;
+}
+
+function recapAnswer(value: unknown): RecapAnswer {
+  if (!isObject(value)) throw bad();
+  if (value.done === false && (value.step === 'stats' || value.step === 'listens' || value.step === 'songs') && isCount(value.counted)) {
+    return { done: false, step: value.step, counted: value.counted };
+  }
+  const recap = value.done === true ? readPlatformRecap(value.recap) : null;
+  if (!recap) throw bad();
+  return { done: true, recap };
 }
 
 // ---- The client ---------------------------------------------------------------
@@ -218,6 +254,10 @@ export function createApiClient(
       // Reading 300 listens and matching them can take up to 30 seconds on the server.
       return call(`/api/connect/${encodeURIComponent(request.platform)}/import`,
         { method: 'POST', body: { user: request.user }, timeoutMs: timeoutMs * 2 }, signal, importResponse);
+    },
+    platformRecap(request: RecapRequest, signal) {
+      return call(`/api/connect/${encodeURIComponent(request.platform)}/recap`,
+        { method: 'POST', body: { user: request.user, period: request.period } }, signal, recapAnswer);
     },
   };
 }

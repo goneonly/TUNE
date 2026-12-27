@@ -1,0 +1,9 @@
+/* 연결 강조 (focus-links.ts). `data-links` is on the svg only while songs are faded and while they come back. */
+.tree[data-links] :is(.card, .label, .genre-groups) { transition: opacity .15s ease; }
+.tree[data-links] .edge { transition: opacity .15s ease, stroke .15s, stroke-width .15s; }
+.tree[data-links="on"] :is(.card, .label, .edge):not(.lit, .keep-lit, [data-pending]) { opacity: .27; }
+.tree[data-links="on"] .genre-groups:not([data-moving]) { opacity: .3; }
+/* The recommendations stay easy to find. */
+.tree[data-links="on"] .card[data-look="rec"]:not(.lit, .keep-lit, [data-pending]) { opacity: .5; }
+.tree[data-links="on"] .edge.lit:not([data-listen], [data-path="1"], [data-path="2"]) { stroke: #8b7683; }
+/* With reduced motion style.css takes all transitions away, so the fade is instant. */

@@ -1,6 +1,6 @@
 // The contract between the server (server/) and the screen (src/ui, src/api/client.ts): design doc 5.3 and 7.1.
 // Plain data only, so that both sides, and Node's type stripping, can import it. Do not add behaviour here.
-import type { CoListen, GenreId, Relation, Song, Taste } from '../core/index.ts';
+import type { CoListen, Evidence, GenreId, GenreSongs, Recap, Relation, Song, Taste } from '../core/index.ts';
 
 /** Every song and artist id is a MusicBrainz UUID; the server answers 400 `bad_id` to anything else. */
 export const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -28,7 +28,8 @@ export interface ArtistBrief { id: string; name: string; genres: GenreId[] }
 
 /** GET /api/search?q=<1-100 characters>&mode=local|songs|artists. At most 8 songs and 3 artists. */
 export type SearchMode = 'local' | 'songs' | 'artists';
-export interface SearchResponse { songs: SongBrief[]; artists: ArtistBrief[] }
+/** evidence: what speaks for a song, an artist or both (core/intent.ts); the screen orders the two groups by it. Left out by old servers. */
+export interface SearchResponse { songs: SongBrief[]; artists: ArtistBrief[]; evidence?: Evidence }
 
 /** GET /api/artists?genres=jazz:2,kpop:1&limit=<1-120, default 60>: artists for the sign-up screen. */
 export interface ArtistsResponse { artists: ArtistBrief[] }
@@ -39,8 +40,9 @@ export interface ArtistsResponse { artists: ArtistBrief[] }
  * POST /api/pool. history: song ids, oldest first, at most MAX_HISTORY (100). The server rejects with 400
  * a request that has a field Taste does not have, such as a name or a birth year.
  * removed: songs the user took out of the recommendations (at most MAX_FEEDBACK); left out when there are none. Only song ids.
+ * genre: the category chosen in the bar above the five songs; left out for '종합'. It stays on this computer.
  */
-export interface PoolRequest { taste: Taste; history: string[]; removed?: string[] }
+export interface PoolRequest { taste: Taste; history: string[]; removed?: string[]; genre?: GenreId }
 
 /** Up to 150 songs around the taste and the latest listens, ready for createRecommender({ nodes, edges, listenCounts }). */
 export interface PoolResponse {
@@ -58,6 +60,8 @@ export interface PoolResponse {
   pendingArtists: string[];
   /** An outside service had trouble, so only stored information was used. */
   degraded: boolean;
+  /** Only when the request named a genre: more songs of it (none when the pool has enough). Everything above is the same without it. */
+  genre?: GenreSongs;
 }
 
 /** What src/ui talks to. src/api/client.ts calls the server; tests give a fake. A rejected promise is an ApiError or an AbortError. */
@@ -72,6 +76,8 @@ export interface Api {
   preview?(id: string, signal: AbortSignal): Promise<PreviewResponse>;
   /** POST /api/connect/<platform>/import. Optional so that fakes without it still fit; the screen then shows ListenBrainz as 준비 중. */
   importListens?(request: ImportRequest, signal: AbortSignal): Promise<ImportResponse>;
+  /** POST /api/connect/<platform>/recap. Optional so that fakes without it still fit; the recap then counts the listens of this app. */
+  platformRecap?(request: RecapRequest, signal: AbortSignal): Promise<RecapAnswer>;
 }
 
 /**
@@ -104,3 +110,33 @@ export interface ImportResponse {
   /** A lookup failed or ran out of time: some tracks were not checked. */
   degraded: boolean;
 }
+
+/** The periods of a platform's recap: this month, this year, everything. Months and years begin at 0:00 UTC, as on ListenBrainz. */
+export const RECAP_PERIODS = ['month', 'year', 'all'] as const;
+export type RecapPeriod = (typeof RECAP_PERIODS)[number];
+/** POST /api/connect/<platform>/recap with the body { user, period }. Nothing about the user is stored on the server. */
+export interface RecapRequest { platform: LinkPlatform; user: string; period: RecapPeriod }
+
+/** What a platform reported about one period (docs/impl/v2/2-platform-recap.md). */
+export interface PlatformRecap {
+  period: RecapPeriod;
+  /** stats: the platform's own statistics. listens: the listens themselves, counted here. */
+  source: 'stats' | 'listens';
+  /** The Top 10 lists. total and counted are the listens that were counted. */
+  recap: Recap;
+  /** Different songs that were counted. */
+  songs: number;
+  /** There is more than was counted: only the most played 1,000 songs (stats) or the latest 10,000 listens (listens). */
+  capped: boolean;
+  /** Share of the listens (0..1) whose song has a genre, and a release year. */
+  genreShare: number;
+  eraShare: number;
+  /** When the platform calculated its statistics (epoch ms); null for counted listens. */
+  updatedAt: number | null;
+  /** Tags and years of some songs could not be looked up now. */
+  degraded: boolean;
+}
+/** Counting can take a while: until it is done the answer is how far it is, and the screen asks again. */
+export type RecapAnswer =
+  | { done: true; recap: PlatformRecap }
+  | { done: false; step: 'stats' | 'listens' | 'songs'; counted: number };

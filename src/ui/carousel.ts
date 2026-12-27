@@ -72,10 +72,11 @@ export function createFinalPick({ platform, openUrl = (url) => void window.open(
   /** '내 음악 취향' below the cards (taste-rank.ts); fed by updateTaste. */
   const tasteRank = createTasteRank();
   const viewport = h('div', { class: 'fp-viewport' }, track);
+  const heading = h('h2', { id: 'final-pick-title' }, FINAL_TEXTS.title);
   const el = h('dialog', { class: 'final-pick', 'aria-labelledby': 'final-pick-title', 'aria-describedby': 'final-pick-note' },
     h('div', { class: 'fp-top' }, closeButton),
     h('div', { class: 'fp-body' },
-      h('div', { class: 'fp-head' }, h('h2', { id: 'final-pick-title' }, FINAL_TEXTS.title), note),
+      h('div', { class: 'fp-head' }, heading, note),
       viewport,
       h('p', { class: 'fp-hint', 'aria-hidden': 'true' }, FINAL_TEXTS.hint),
       message,
@@ -402,8 +403,9 @@ export function createFinalPick({ platform, openUrl = (url) => void window.open(
     close,
     /** The genre shares of '내 음악 취향' (core genreShares), shown below the cards. */
     updateTaste: tasteRank.update,
-    /** The recommendations in rank order. Empty: the button is disabled and an open view closes. */
-    update(next: readonly Song[]): void {
+    /** The recommendations in rank order, and the name of the chosen category. Empty: the button is disabled and an open view closes. */
+    update(next: readonly Song[], category: string | null = null): void {
+      heading.textContent = category ? `${category} 추천` : FINAL_TEXTS.title;
       const sig = JSON.stringify(next.map((s) => [s.id, s.title, s.artist, s.album ?? null, s.releaseDate, s.cover ?? false]));
       button.disabled = next.length === 0;
       if (!next.length) {

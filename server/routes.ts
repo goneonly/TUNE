@@ -4,8 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY } from '../src/core/index.ts';
 import type { EraId, GenreId, Strength, Taste } from '../src/core/index.ts';
-import { ID_PATTERN, USER_PATTERN } from '../src/api/types.ts';
-import type { ApiErrorBody, PoolRequest, SearchMode } from '../src/api/types.ts';
+import { ID_PATTERN, RECAP_PERIODS, USER_PATTERN } from '../src/api/types.ts';
+import type { ApiErrorBody, PoolRequest, RecapPeriod, SearchMode } from '../src/api/types.ts';
 import type { CacheKeeper } from './cache.ts';
 import type { Catalog } from './catalog.ts';
 import { MAX_BODY_BYTES, MAX_QUERY_LENGTH, POOL_DEADLINE_MS } from './config.ts';
@@ -17,6 +17,7 @@ import type { PreviewService } from './preview.ts';
 import type { SearchService } from './search.ts';
 import { CONNECT_MESSAGES, ConnectError } from './connect.ts';
 import type { ConnectService } from './connect.ts';
+import type { RecapService } from './platform-recap.ts';
 
 class HttpError extends Error {
   status: number;
@@ -80,17 +81,19 @@ export function parseTaste(value: unknown): Taste {
 
 export function parsePoolRequest(body: unknown): PoolRequest {
   if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
-  onlyKeys(body, ['taste', 'history', 'removed'], '요청');
+  onlyKeys(body, ['taste', 'history', 'removed', 'genre'], '요청');
   const taste = parseTaste(body.taste);
   const { history, removed } = body;
   if (!Array.isArray(history) || history.length > MAX_HISTORY) throw bad('bad_history', `들은 기록은 ${MAX_HISTORY}곡까지 보낼 수 있어요.`);
   if (!history.every(isId)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
-  if (removed === undefined) return { taste, history: history as string[] };
+  if (body.genre !== undefined && (typeof body.genre !== 'string' || !GENRE_IDS.has(body.genre))) throw bad('bad_genre', '알 수 없는 장르예요.');
+  const chosen = body.genre !== undefined ? { genre: body.genre as GenreId } : {};
+  if (removed === undefined) return { taste, history: history as string[], ...chosen };
   if (!Array.isArray(removed)) throw bad('bad_removed', '뺀 곡 목록이 올바르지 않아요.');
   if (removed.length > MAX_FEEDBACK) throw bad('too_many_removed', `뺀 곡은 ${MAX_FEEDBACK}곡까지 보낼 수 있어요.`);
   if (!removed.every(isId)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
   const unique = [...new Set(removed as string[])];
-  return unique.length > 0 ? { taste, history: history as string[], removed: unique } : { taste, history: history as string[] };
+  return { taste, history: history as string[], ...(unique.length > 0 ? { removed: unique } : {}), ...chosen };
 }
 
 function parseGenreQuery(value: string | null): Taste['genres'] {
@@ -107,10 +110,10 @@ function parseGenreQuery(value: string | null): Taste['genres'] {
 
 export interface Services {
   catalog: Catalog; search: SearchService; pool: PoolService; preview?: PreviewService; covers?: CoverService; cache?: CacheKeeper;
-  connect?: ConnectService;
+  connect?: ConnectService; recaps?: RecapService;
 }
 
-export function createApi({ catalog, search, pool, preview, covers, cache, connect }: Services) {
+export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps }: Services) {
   function send(res: ServerResponse, status: number, body?: unknown) {
     if (res.headersSent || res.writableEnded) return;
     if (body === undefined) { res.writeHead(status).end(); return; }
@@ -243,6 +246,27 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
         if (error instanceof ConnectError) throw new HttpError(error.status, error.code, error.message);
         // Never the user name: only the kind of error.
         console.error('import failed:', error instanceof Error ? error.name : 'error');
+        throw new HttpError(503, 'unavailable', CONNECT_MESSAGES.unavailable);
+      }
+    }
+    const recapPath = /^\/api\/connect\/([^/]+)\/recap$/.exec(path);
+    if (recapPath && recaps) {
+      need('POST');
+      if (!isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
+      if (recapPath[1] !== 'listenbrainz') throw new HttpError(404, 'unknown_platform', CONNECT_MESSAGES.unknownPlatform);
+      const body = await readJson(req);
+      if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
+      onlyKeys(body, ['user', 'period'], '요청');
+      const user = typeof body.user === 'string' ? body.user.normalize('NFC').trim() : '';
+      if (!USER_PATTERN.test(user)) throw bad('bad_user', '사용자 이름을 확인해 주세요.');
+      if (!(RECAP_PERIODS as readonly unknown[]).includes(body.period)) throw bad('bad_period', '기간이 올바르지 않아요.');
+      try {
+        return send(res, 200, await recaps.recap(user, body.period as RecapPeriod, signal));
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof ConnectError) throw new HttpError(error.status, error.code, error.message);
+        // Never the user name: only the kind of error.
+        console.error('recap failed:', error instanceof Error ? error.name : 'error');
         throw new HttpError(503, 'unavailable', CONNECT_MESSAGES.unavailable);
       }
     }

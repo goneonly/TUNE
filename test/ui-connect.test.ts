@@ -287,7 +287,7 @@ describe('연동하기', () => {
     await flush();
     await flush();
     byText(CONNECT_TEXTS.disconnect).click();
-    expect($('.connect-confirm-text').textContent).toBe('연동을 해제하면 사용자 이름과 가져온 기록 2번이 지워져요. 직접 들은 기록은 그대로예요.');
+    expect($('.connect-confirm-text').textContent).toBe('연동을 해제하면 사용자 이름, 가져온 기록 2번, 받아 둔 리캡이 지워져요. 직접 들은 기록은 그대로예요.');
     expect(document.activeElement!.textContent).toBe('취소');
     byText('취소').click();
     expect($('.connect-confirm').hidden).toBe(true);

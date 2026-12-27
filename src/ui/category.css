@@ -1,0 +1,28 @@
+/* '추천 카테고리' (category.ts): one row at the top of the list page of the panel, right above '추천 5곡'.
+   It reaches to both edges of the panel, so that long names scroll out under a short fade; the first button stands above the heading's left edge.
+   The padding above and below is room for the focus ring, which a scrolling box would cut off. */
+.categories {
+  --edge: 24px;
+  position: relative;
+  display: flex;
+  gap: 6px;
+  margin: -6px calc(-1 * var(--edge)) 10px;
+  padding: 6px var(--edge);
+  overflow-x: auto;
+  scroll-padding: 0 var(--edge);
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 calc(var(--edge) - 6px), #000 calc(100% - var(--edge) + 6px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 calc(var(--edge) - 6px), #000 calc(100% - var(--edge) + 6px), transparent);
+}
+.categories::-webkit-scrollbar { display: none; }
+.category { flex: none; min-height: 32px; padding: 0 12px; background: var(--fill); border-radius: 16px; white-space: nowrap; }
+.category:hover { background: var(--fill-hover); }
+.category[aria-pressed="true"] { color: #fff; background: var(--ink); font-weight: 600; }
+
+@media (max-width: 899px) {
+  .categories { --edge: 16px; gap: 8px; }
+  .category { min-height: 40px; padding: 0 14px; border-radius: 20px; }
+  /* The page keeps its height when a category has fewer songs: a shorter page would jump under the finger (panel.ts, hold). */
+  .recommendations { min-height: var(--held, 0); }
+}

@@ -15,6 +15,15 @@ export const LINK_MAX = 110;
 /** Each song's circle reaches this far beyond half the link, so neighbours always overlap. */
 export const AREA_PAD = 8;
 
+/**
+ * The genres in a circle, those that are often linked next to each other (counted on the lines of 19 real song pools).
+ * The graph lays its branches around ME in this order (ui/layout.ts), so that songs of one genre come to lie together.
+ * Fixed, so that a new listen does not turn the whole graph around.
+ */
+export const GENRE_CIRCLE: readonly GenreId[] = [
+  'alternative', 'rock', 'ballad', 'country', 'metal', 'reggae', 'jazz', 'rnb', 'hiphop', 'electronic', 'kpop', 'pop',
+];
+
 export interface GroupPoint { id: string; x: number; y: number; genre: GenreId | null }
 export interface GroupCircle { x: number; y: number; r: number }
 export interface GenreGroup {

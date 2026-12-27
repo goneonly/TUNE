@@ -59,18 +59,35 @@ button[aria-disabled="true"] { color: #a1a1a6; cursor: default; }
   white-space: nowrap;
 }
 
+/* ---- Small genres in the sign-up (signup.ts) ---- */
+
+.small-genres { margin: 16px auto 0; max-width: 640px; }
+.small-genres > summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; color: var(--accent-strong); border-radius: 8px; font-size: 15px; cursor: pointer; list-style: none; }
+.small-genres > summary::-webkit-details-marker { display: none; }
+.small-genres > summary:hover { background: var(--fill); }
+.small-genres > summary::after { flex: none; width: 7px; height: 7px; margin: -4px 0 0 10px; border: solid currentcolor; border-width: 0 2px 2px 0; content: ""; transform: rotate(45deg); }
+.small-genres[open] > summary::after { margin-top: 4px; transform: rotate(-135deg); }
+.small-group { margin-top: 12px; }
+.small-group h2 { margin-bottom: 6px; font-size: 13px; font-weight: 600; letter-spacing: 0; }
+.small-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.small-chip { min-height: 44px; padding: 0 14px; background: var(--fill); border: 1.5px solid transparent; border-radius: 999px; }
+.small-chip:hover { background: var(--fill-hover); }
+.small-chip[aria-pressed="true"] { color: var(--accent-strong); background: #fff; border-color: var(--accent); font-weight: 600; }
+.small-chip[aria-pressed="true"]::before { margin-right: 4px; content: "✓"; }
+
 /* ---- Page ---- */
 
 #app { height: 100%; }
 .app { display: flex; flex-direction: column; height: 100%; }
 header { display: flex; flex: none; align-items: center; gap: 24px; height: 64px; padding: 0 24px; border-bottom: 1px solid var(--hair); }
-.brand { display: flex; flex: none; align-items: center; gap: 8px; }
+.brand { flex: none; }
+/* The padding makes the button 44px high and takes no room. */
+.brand button { display: flex; align-items: center; gap: 8px; margin: -8px; padding: 8px; border-radius: 10px; letter-spacing: inherit; }
 .brand .logo { flex: none; }
 main { display: flex; flex: 1; min-height: 0; }
 .tree-area { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 aside { display: flex; flex: none; flex-direction: column; width: var(--panel); overflow-y: auto; border-left: 1px solid var(--hair); }
 .page { flex: 1; padding: 24px 24px 16px; }
-.credits { flex: none; padding: 8px 24px 16px; color: var(--muted); font-size: 11px; }
 
 .popover { position: absolute; z-index: 3; background: #fff; border-radius: 12px; box-shadow: var(--shadow); }
 
@@ -102,6 +119,20 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .menu [role="menuitem"] { display: block; width: 100%; min-height: 40px; padding: 0 8px; text-align: left; border-radius: 8px; }
 .menu [role="menuitem"]:hover, .menu [role="menuitem"]:focus { background: var(--fill); }
 .menu [data-danger] { color: var(--accent-strong); }
+/* The menu gives the popup its size; the page that opens from it lies over it, so the size stays the same. Low windows scroll inside. */
+/* As wide as the popup, so that the focus rings are not cut. */
+.menu-main { max-height: calc(100dvh - 68px); margin: -8px; padding: 8px; overflow-y: auto; border-radius: inherit; }
+.menu [role="separator"] { height: 1px; margin: 8px 0; background: var(--hair); }
+.menu .menu-more { display: flex; align-items: center; justify-content: space-between; }
+.menu-more::after, .menu-back::before { flex: none; width: 7px; height: 7px; border: solid currentcolor; border-width: 2px 2px 0 0; content: ""; transform: rotate(45deg); }
+.menu-more::after { margin-right: 4px; color: var(--muted); }
+.menu-page { position: absolute; inset: 0; padding: 8px; overflow-y: auto; border-radius: inherit; }
+.menu-back { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 8px; border-radius: 8px; font-weight: 600; text-align: left; }
+.menu-back::before { margin-left: 4px; transform: rotate(-135deg); }
+.menu-back:hover { background: var(--fill); }
+.menu-page ul { margin-top: 8px; padding: 8px 4px 0; border-top: 1px solid var(--hair); }
+/* 11px keeps the longest line on one line. */
+.menu-page li { padding: 6px 0; font-size: 11px; }
 
 .dialog { width: min(360px, calc(100vw - 32px)); padding: 24px; color: inherit; border: 0; border-radius: 20px; box-shadow: var(--shadow); }
 .dialog::backdrop { background: rgb(0 0 0 / 32%); }
@@ -225,6 +256,8 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .card[data-hover][data-look="song"]:not([data-taste]) .box { fill: #48484a; }
 .card[data-selected] .ring { stroke: var(--ink); stroke-width: 2; }
 .card[data-pressed] .ring { stroke: var(--ink); stroke-width: 2.5; }
+/* Under the mouse in the whole view a small song grows several times: its lines stay as thin as they are. */
+.card[data-grown] circle { vector-effect: non-scaling-stroke; }
 .card:focus-visible .ring { stroke: var(--focus); stroke-width: 3; }
 .badge, .me-name { fill: #fff; font-weight: 600; text-anchor: middle; }
 
@@ -466,7 +499,6 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   .legend { right: auto; left: 8px; width: min(336px, calc(100vw - 32px)); }
   aside { width: 100%; overflow: visible; border-top: 1px solid var(--hair); border-left: 0; }
   .page { padding: 24px 16px 16px; }
-  .credits { padding: 8px 16px 24px; }
   .notices { bottom: 16px; left: 50%; }
   .search-input, .signup-search { font-size: 16px; }
 }

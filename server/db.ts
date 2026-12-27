@@ -341,6 +341,11 @@ export function openDb(path = ':memory:') {
     songsOfArtist: (artistId: string) => all<SongRow>(
       `SELECT s.* FROM songs s JOIN song_artists sa ON sa.song_id = s.id
        WHERE sa.artist_id = ? AND s.meta_missing = 0 ORDER BY s.id`, artistId),
+    /** Songs with information whose main artist has the genre, most listened first. */
+    songsOfGenre: (genre: GenreId, limit: number) => all<SongRow>(
+      `SELECT s.* FROM songs s JOIN song_artists sa ON sa.song_id = s.id AND sa.position = 0 JOIN artists a ON a.id = sa.artist_id
+       WHERE s.meta_missing = 0 AND s.tags IS NOT NULL AND a.genres LIKE ? ORDER BY COALESCE(s.listens, 0) DESC, s.id LIMIT ?`,
+      `%"${genre}"%`, limit),
     setTopAt(artistId: string, at: number) {
       run(`INSERT OR IGNORE INTO artists (id, name, search) VALUES (?, '', ' ')`, artistId);
       run('UPDATE artists SET top_at = ? WHERE id = ?', at, artistId);
@@ -477,6 +482,17 @@ export function openDb(path = ':memory:') {
         `SELECT * FROM songs WHERE meta_missing = 0 AND ${where} ORDER BY COALESCE(listens, 0) DESC, id LIMIT ?`,
         ...words.map((word) => `%${escapeLike(word)}%`), limit);
     },
+    /** Songs whose title is exactly this (plain text), most listened first. */
+    songsTitled: (title: string, limit: number) => (title === '' ? [] : all<SongRow>(
+      `SELECT * FROM songs WHERE meta_missing = 0 AND search LIKE ? ESCAPE '\\' ORDER BY COALESCE(listens, 0) DESC, id LIMIT ?`, `${escapeLike(title)} %`, limit)),
+    /** Artists whose name is exactly this (plain text). */
+    artistsNamed: (name: string) => (name === '' ? [] : all<ArtistRow & { listens: number }>(
+      `SELECT a.*, (SELECT COALESCE(SUM(s.listens), 0) FROM song_artists sa JOIN songs s ON s.id = sa.song_id WHERE sa.artist_id = a.id) AS listens
+       FROM artists a WHERE a.search LIKE ? ESCAPE '\\' ORDER BY listens DESC, a.id LIMIT 5`, `${escapeLike(name)} %`)),
+    /** Artists whose name (plain text) stands at the beginning or the end of this text. */
+    artistsAtEnds: (text: string) => all<{ name: string }>(
+      `SELECT name FROM (SELECT name, substr(search, 1, instr(search, ' ') - 1) AS own FROM artists)
+       WHERE own <> '' AND (substr(?1, 1, length(own)) = own OR substr(?1, -length(own)) = own) ORDER BY length(own) DESC, name LIMIT 20`, text),
     searchArtists(words: readonly string[], limit: number) {
       if (words.length === 0) return [];
       const where = words.map(() => `a.search LIKE ? ESCAPE '\\'`).join(' AND ');

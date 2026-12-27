@@ -10,6 +10,7 @@ import { createConnectService } from './connect.ts';
 import { createCoverService } from './covers.ts';
 import { importBootstrap, openDb } from './db.ts';
 import type { Bootstrap } from './db.ts';
+import { createRecapService } from './platform-recap.ts';
 import { createPoolService } from './pool.ts';
 import { createPreviewService } from './preview.ts';
 import { createApi, createStatic } from './routes.ts';
@@ -45,7 +46,7 @@ console.log(cache.summary());
 const stopCache = cache.start();
 const handleApi = createApi({
   catalog, search: createSearch(catalog), pool: createPoolService(catalog), preview: createPreviewService({ db, upstream, stats }),
-  covers, cache, connect: createConnectService({ catalog, upstream }),
+  covers, cache, connect: createConnectService({ catalog, upstream }), recaps: createRecapService({ catalog, upstream }),
 });
 
 const server = http.createServer();

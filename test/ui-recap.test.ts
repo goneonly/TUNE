@@ -136,6 +136,6 @@ describe('the recap in the app', () => {
     await startSignedUp();
     $('.avatar').click();
     expect(all('[role="menuitem"]').map((b) => b.textContent)).toEqual(
-      ['내 취향 보기', '연동하기', '음악 플랫폼 · YouTube', '리캡 보기', '취향 다시 고르기', '기록 지우기', '프로필 삭제']);
+      ['내 취향 보기', '연동하기', '음악 플랫폼 · YouTube', '리캡 보기', '취향 다시 고르기', '기록 지우기', '프로필 삭제', '자세히']);
   });
 });

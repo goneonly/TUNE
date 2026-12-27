@@ -1,10 +1,12 @@
 // The new formula: taste, walk scores and final five, docs 5.2 - 5.5 and onboarding docs chapter 4.
 import { activePairs, feedbackParts, lossFactor, nudgeProfile, pairOf } from './feedback.ts';
+import type { GenreId } from './genres.ts';
 import type { Graph } from './graph.ts';
 import { beats, byValueThenId } from './order.ts';
 import type { Step } from './paths.ts';
 import { cosine, norm } from './tags.ts';
 import type { TagVector } from './tags.ts';
+import { inGenre } from './taste.ts';
 import { growTree } from './tree.ts';
 import type { Start } from './tree.ts';
 import { FEEDBACK, ME, NO_FEEDBACK } from './types.ts';
@@ -74,10 +76,11 @@ function walkScores(moves: readonly Step[][], start: ReadonlyMap<number, number>
 /**
  * history must already be clean (see cleanHistory). signUp is the taste vector behind tasteSongs.
  * feedback: the user's adjustments of earlier recommendations (live catalog docs 14).
+ * genre: recommends only songs of this genre; every score stays what it is without it.
  */
 export function recommend(
   graph: Graph, signUp: TagVector, tasteSongs: TasteSong[], history: readonly string[], settings: Settings,
-  feedback: Feedback = NO_FEEDBACK,
+  feedback: Feedback = NO_FEEDBACK, genre: GenreId | null = null,
 ): Result {
   const { alpha, d, lambda } = settings;
   const { ids, index } = graph;
@@ -138,7 +141,8 @@ export function recommend(
   });
 
   // A removed song is never a candidate; one that only the feedback start reaches has no place in the tree.
-  const eligible = (b: number) => !influence.has(ids[b]!) && !fb.removed.has(ids[b]!) && combined[b]! > 0 && tree.has(ids[b]!);
+  const eligible = (b: number) => !influence.has(ids[b]!) && !fb.removed.has(ids[b]!) && combined[b]! > 0 && tree.has(ids[b]!)
+    && (genre === null || inGenre(genre, graph.vectors[b]!));
   const pairs = activePairs(feedback.moves).filter((p) => index.has(p.winner) && index.has(p.loser));
   const top = ids.map((_, b) => b).filter(eligible)
     .sort((x, y) => byValueThenId(combined[x]!, ids[x]!, combined[y]!, ids[y]!))
@@ -146,10 +150,12 @@ export function recommend(
   // A song that the user put above another stays a candidate, so that it can keep its place.
   const winners = pairs.map((p) => index.get(p.winner)!).filter((b) => eligible(b) && !top.includes(b));
   const candidates = [...top, ...winners.filter((b, i) => winners.indexOf(b) === i)];
-  // The latest move keeps its two songs where the user put them, as long as nothing was listened to since.
+  // The latest move keeps its two songs where the user put them, as long as nothing was listened to since. Another list
+  // (category) has other ranks: there only the order of the two counts.
   const last = feedback.moves.at(-1);
   const lastPair = last ? pairOf(last) : null;
   const pin = last && lastPair && last.after !== undefined && last.after === (history.at(-1) ?? null)
+    && (last.list ?? null) === genre
     && index.has(lastPair.winner) && index.has(lastPair.loser)
     ? { winner: index.get(lastPair.winner)!, loser: index.get(lastPair.loser)!, rank: Math.min(last.from, last.to) } : null;
   const recommendations = pickDiverse(graph, candidates, combined, lambda, pairs, pin).map(

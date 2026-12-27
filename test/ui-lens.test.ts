@@ -185,10 +185,11 @@ describe('the graph with the mouse', () => {
     expect($('svg.tree').hasAttribute('data-zoomed')).toBe(false);
   });
 
-  /** The whole graph stands still, so that a place on the screen stays a place of the same song. */
+  /** A zoom of the person's own stands still, so that a place on the screen stays a place of the same song. (전체 보기 has no lens: ui-full-view.test.ts.) */
   const standStill = async () => {
-    byText('전체 보기').click();
+    $('svg.tree').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30, clientX: W / 2, clientY: H / 2 }));
     await wait(100);
+    expect(zoomOf().k).toBeGreaterThan(1.05);
   };
 
   it('draws the songs near the mouse spread out and larger, and presses the one that is seen under it', async () => {

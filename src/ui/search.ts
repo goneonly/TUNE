@@ -1,6 +1,7 @@
 /** The search field at the top (design doc 7.4): the server finds the songs, this file keeps the window calm while the answers come. */
 import { asksServices, isAbort, toApiError } from '../api/client';
-import type { Api, SearchMode, SongBrief } from '../api/types';
+import type { Api, SearchMode, SearchResponse, SongBrief } from '../api/types';
+import { mergeEvidence, readIntent } from '../core/intent';
 import { h, setAttrs, syncRows } from './dom';
 import { artistLabel } from './text';
 import { tile } from './tile';
@@ -11,6 +12,8 @@ export const REMOTE_DELAY_MS = 400;
 const MAX_SONGS = 8;
 const MAX_ARTISTS = 3;
 const MAX_ARTIST_SONGS = 10;
+/** An artist was searched and fewer songs of it than this were found: its most listened songs are asked for. */
+const FEW_SONGS = 3;
 
 const SEARCHING = '찾고 있어요';
 const NOTHING = '찾는 노래가 없어요. 가수 이름을 함께 입력해 보세요.';
@@ -67,8 +70,10 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
   let rows: Row[] = [];
   let activeKey: string | null = null;
   /** The results of the query that is being searched. */
-  let parts: Partial<Record<SearchMode, { songs: SongBrief[]; artists: { id: string; name: string }[] }>> = {};
-  let waiting = new Set<SearchMode>();
+  let parts: Partial<Record<SearchMode, Pick<SearchResponse, 'songs' | 'artists' | 'evidence'>>> = {};
+  /** More songs of the artist that was searched; null until they were asked for. */
+  let extra: SongBrief[] | null = null;
+  let waiting = new Set<SearchMode | 'more'>();
   /** The modes that failed, with the code of the error. */
   let failed = new Map<SearchMode, string>();
   let asked = 0;
@@ -124,16 +129,39 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
     highlight();
   }
 
+  /**
+   * What the query is for decides the order (core/intent.ts): a song or a song with its artist: the songs first;
+   * an artist: that artist, its songs, then other artists. Without evidence the artists stand first.
+   */
   function render(): void {
     const artists = unique(parts.artists?.artists ?? parts.local?.artists ?? []).slice(0, MAX_ARTISTS);
-    const songs = unique(parts.songs?.songs ?? parts.local?.songs ?? []).slice(0, MAX_SONGS);
-    rows = [
-      ...artists.map(({ id, name }): Row => ({ key: `artist:${id}`, kind: 'artist', id, title: name, artist: '' })),
-      ...songs.map(songRow),
-    ];
+    const evidence = mergeEvidence([parts.local?.evidence, parts.songs?.evidence, parts.artists?.evidence]);
+    const { first } = readIntent(evidence);
+    const isArtist = first === 'artists' && (evidence?.artist ?? 0) > 0 && artists.length > 0;
+    const found = unique(parts.songs?.songs ?? parts.local?.songs ?? []);
+    if (isArtist && found.length < FEW_SONGS && !waiting.size && extra === null) askMore(artists[0]!.id);
+    const songs = unique([...found, ...(extra ?? [])]).slice(0, MAX_SONGS).map(songRow);
+    const people = artists.map(({ id, name }): Row => ({ key: `artist:${id}`, kind: 'artist', id, title: name, artist: '' }));
+    rows = first === 'songs' ? [...songs, ...people] : isArtist ? [people[0]!, ...songs, ...people.slice(1)] : [...people, ...songs];
     const busy = waiting.size > 0;
     const allFailed = failed.size === asked;
     paint(busy ? SEARCHING : allFailed ? ([...failed.values()].every((code) => code === 'offline') ? FAILED_OFFLINE : FAILED) : NOTHING, busy);
+  }
+
+  /** Only after everything else has answered, so that the first results come as fast as ever. */
+  function askMore(artistId: string): void {
+    const mine = controller;
+    if (!mine) return;
+    extra = [];
+    waiting.add('more');
+    const finish = (songs: SongBrief[]) => {
+      if (mine !== controller) return;
+      extra = songs;
+      waiting.delete('more');
+      render();
+    };
+    // What is there is enough when this fails.
+    api.artistSongs(artistId, mine.signal).then(finish, () => finish([]));
   }
 
   const close = () => {
@@ -151,6 +179,7 @@ export function createSearch({ api, noteFor, onPick }: SearchOptions): HTMLEleme
     if (!query) return close();
     const modes: [SearchMode, number][] = [['local', LOCAL_DELAY_MS], ...(asksServices(query) ? [['songs', REMOTE_DELAY_MS], ['artists', REMOTE_DELAY_MS]] as [SearchMode, number][] : [])];
     parts = {};
+    extra = null;
     waiting = new Set(modes.map(([mode]) => mode));
     failed = new Map();
     asked = modes.length;

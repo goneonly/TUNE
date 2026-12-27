@@ -31,7 +31,11 @@ export interface UpstreamOptions {
 }
 
 export interface Upstream {
-  request(url: string, options: { body?: unknown; priority: Priority; signal?: AbortSignal }): Promise<unknown>;
+  /**
+   * An answer without content (204) is null. `area` names a group of addresses that a host blocks apart from its others
+   * (the statistics of ListenBrainz): when one of them answers with a block page, only that group rests.
+   */
+  request(url: string, options: { body?: unknown; priority: Priority; signal?: AbortSignal; area?: string }): Promise<unknown>;
   close(): void;
 }
 
@@ -57,6 +61,7 @@ interface Entry {
   url: string;
   host: string;
   body: string | undefined;
+  area: string;
   priority: Priority;
   seq: number;
   attempts: number;
@@ -71,8 +76,8 @@ interface HostState {
   nextStart: number;
   /** The host asked us to rest (rate limit headers, 429). */
   restUntil: number;
-  /** Blocked as a bot: fail at once until then. */
-  blockedUntil: number;
+  /** Blocked as a bot: fail at once until then. By area; '' is the host itself. */
+  blockedUntil: Map<string, number>;
   queue: Entry[];
   pumping: boolean;
   wake: AbortController | undefined;
@@ -98,7 +103,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
   const hostOf = (host: string): HostState => {
     let state = hosts.get(host);
     if (!state) {
-      state = { nextStart: 0, restUntil: 0, blockedUntil: 0, queue: [], pumping: false, wake: undefined };
+      state = { nextStart: 0, restUntil: 0, blockedUntil: new Map(), queue: [], pumping: false, wake: undefined };
       hosts.set(host, state);
     }
     return state;
@@ -146,8 +151,10 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     }
   }
 
-  function failHost(state: HostState, error: UpstreamError) {
-    for (const entry of state.queue.splice(0)) settle(entry, { error });
+  function failArea(state: HostState, area: string, error: UpstreamError) {
+    const failed = state.queue.filter((entry) => entry.area === area);
+    state.queue = state.queue.filter((entry) => entry.area !== area);
+    for (const entry of failed) settle(entry, { error });
   }
 
   async function attempt(entry: Entry, state: HostState) {
@@ -193,9 +200,9 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     if (outcome.kind === 'done') { settle(entry, { value: outcome.value }); return; }
     if (outcome.kind === 'fail') {
       if (outcome.error.kind === 'blocked') {
-        state.blockedUntil = now() + BLOCK_PAUSE_MS;
+        state.blockedUntil.set(entry.area, now() + BLOCK_PAUSE_MS);
         settle(entry, { error: outcome.error });
-        failHost(state, new UpstreamError('blocked', 'blocked'));
+        failArea(state, entry.area, new UpstreamError('blocked', 'blocked'));
       } else settle(entry, { error: outcome.error });
       return;
     }
@@ -218,6 +225,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
       state.restUntil = Math.max(state.restUntil, now() + Math.min(resetIn * 1000, MAX_RETRY_AFTER_MS));
     }
     const { status } = response;
+    if (status === 204) return { kind: 'done', value: null };
     if (status >= 200 && status < 300) {
       const type = response.headers.get('Content-Type') ?? '';
       // iTunes Search sends its JSON as text/javascript.
@@ -242,11 +250,11 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     return { kind: 'fail', error: refused };
   }
 
-  function request(url: string, { body, priority, signal }: { body?: unknown; priority: Priority; signal?: AbortSignal }) {
+  function request(url: string, { body, priority, signal, area = '' }: { body?: unknown; priority: Priority; signal?: AbortSignal; area?: string }) {
     if (closed || signal?.aborted) return Promise.reject(new UpstreamError('aborted', 'aborted'));
     const { host } = new URL(url);
     const state = hostOf(host);
-    if (now() < state.blockedUntil) return Promise.reject(new UpstreamError('blocked', 'blocked: resting'));
+    if (now() < (state.blockedUntil.get(area) ?? 0)) return Promise.reject(new UpstreamError('blocked', 'blocked: resting'));
 
     const text = body === undefined ? undefined : JSON.stringify(body);
     const key = `${text === undefined ? 'GET' : 'POST'} ${url} ${text ?? ''}`;
@@ -255,7 +263,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
       if (priority === 'user') entry.priority = 'user';
     } else {
       entry = {
-        key, url, host, body: text, priority, seq: seq++, attempts: 0, notBefore: 0,
+        key, url, host, body: text, area, priority, seq: seq++, attempts: 0, notBefore: 0,
         waiters: new Set(), controller: undefined, inFlight: false,
       };
       shared.set(key, entry);

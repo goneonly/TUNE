@@ -1,8 +1,9 @@
 // Builds the pool of up to 150 songs around a taste and the latest listens (design doc 5.4).
 // Everything here is deterministic: the same stored information and the same request give the same pool.
 import { chooseTags, mainArtist, plain, plainTitle } from '../scripts/select.mjs';
-import type { CoListen, Song } from '../src/core/index.ts';
-import { GENRES, eraOf } from '../src/core/index.ts';
+import type { CoListen, GenreId, GenreSongs, Song } from '../src/core/index.ts';
+import { CATEGORY_WANTED, GENRES, eraOf, inGenre, vectorizeTags, withGenreSongs } from '../src/core/index.ts';
+import { cosine, norm } from '../src/core/tags.ts';
 import type { PoolRequest, PoolResponse } from '../src/api/types.ts';
 import type { Catalog, SimilarEntry } from './catalog.ts';
 import { coverKnown } from './covers.ts';
@@ -31,6 +32,10 @@ const BRIDGE_MIN_SONGS = 3;
 const BRIDGE_GENRE_SONGS = 5;
 const BRIDGE_ENOUGH_SONGS = 8;
 const MIN_TASTE_WEIGHT = 0.2;
+/** For a chosen genre: stored songs of it that are looked at, and how many of one artist may be added. */
+const GENRE_LOOK = 400;
+const GENRE_PER_ARTIST = 2;
+const GENRE_ROUNDS = 5;
 
 /** Lets a test look at the shares and scores behind a pool. */
 export interface PoolObserver { (seen: { weights: Map<string, number>; r: Map<string, number>; selected: string[] }): void }
@@ -350,9 +355,13 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     }
     for (const id of likedIds) put(id, { listened: false, limit: false });
     for (const id of genreIds) put(id, { listened: false, limit: false });
+    /** Songs that are here only because the pool had room: the first to go when a chosen genre needs places. */
+    const ordinary = new Set<string>();
     for (const { id } of candidates) {
       if (!fit(id)) continue;
+      const before = selected.length;
       put(id, { listened: false, limit: true });
+      if (selected.length > before) ordinary.add(id);
     }
 
     observe?.({ weights, r, selected: [...selected] });
@@ -366,59 +375,141 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const finalIds = pooled.filter((id) => (pooledCredits.get(id)?.length ?? 0) > 0);
     const missingHeard = heard.filter((id) => info.get(id)?.meta_missing === 1).sort();
 
-    const tagInput = new Map(finalIds.map((id) => {
+    const tagInputOf = (id: string) => {
       const stored = JSON.parse(info.get(id)!.tags!) as StoredTags;
       return [id, { tag: { recording: withAlbumTags(stored), artist: stored.artist }, artist: { artists: [{ artist_mbid: pooledCredits.get(id)![0]!.id }] } }] as const;
-    }));
-    const chosenTags = chooseTags(tagInput as never);
+    };
+    const chosenTags = chooseTags(new Map(finalIds.map(tagInputOf)) as never);
 
     // ---- Step 7. Lines
-    const finalSet = new Set(finalIds);
-    const stored = db.listsOf(finalIds);
-    const lines = new Map<string, CoListen>();
-    for (const [a, list] of [...stored].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
-      for (const { id: b, score } of list) {
-        if (a === b || !finalSet.has(b)) continue;
-        const [source, target] = a < b ? [a, b] : [b, a];
-        const key = `${source} ${target}`;
-        const known = lines.get(key);
-        if (!known || score > known.score) lines.set(key, { source, target, score });
+    /** The co-listen lines among these songs, and the artist relations for the songs that have none. */
+    const linesOf = (ids: readonly string[]) => {
+      const inside = new Set(ids);
+      const lines = new Map<string, CoListen>();
+      for (const [a, list] of [...db.listsOf(ids)].sort((x, y) => (x[0] < y[0] ? -1 : 1))) {
+        for (const { id: b, score } of list) {
+          if (a === b || !inside.has(b)) continue;
+          const [source, target] = a < b ? [a, b] : [b, a];
+          const key = `${source} ${target}`;
+          const known = lines.get(key);
+          if (!known || score > known.score) lines.set(key, { source, target, score });
+        }
       }
-    }
-    const edges = [...lines.values()].sort((x, y) => (x.source + x.target < y.source + y.target ? -1 : 1));
-    const connected = new Set(edges.flatMap((edge) => [edge.source, edge.target]));
-    // Artist relations for the songs that co-listening says nothing about (design: Korean non-idol songs).
-    const relations = buildRelations({
-      ids: finalIds,
-      credits: pooledCredits,
-      performers: new Map(finalIds.map((id) => [id, parsePerformers(info.get(id)!.performers)])),
-      similar: db.similarArtistRows([...new Set(finalIds.map((id) => pooledCredits.get(id)![0]!.id))]),
-      connected,
-    });
+      const edges = [...lines.values()].sort((x, y) => (x.source + x.target < y.source + y.target ? -1 : 1));
+      const connected = new Set(edges.flatMap((edge) => [edge.source, edge.target]));
+      // Artist relations for the songs that co-listening says nothing about (design: Korean non-idol songs).
+      const relations = buildRelations({
+        ids,
+        credits: pooledCredits,
+        performers: new Map(ids.map((id) => [id, parsePerformers(info.get(id)!.performers)])),
+        similar: db.similarArtistRows([...new Set(ids.map((id) => pooledCredits.get(id)![0]!.id))]),
+        connected,
+      });
+      return { edges, connected, relations };
+    };
+    const { edges, connected, relations } = linesOf(finalIds);
 
-    const songs: Song[] = finalIds.map((id) => {
+    const songOf = (id: string, tags: ReadonlyMap<string, Song['tags']>, joined: ReadonlySet<string>): Song => {
       const row = info.get(id)!;
       return {
         id, title: row.title, artist: row.artist, region: row.region === 'KR' ? 'KR' : 'OTHER',
-        releaseDate: row.release_date, album: row.album ?? null, tagOnly: !connected.has(id), tags: chosenTags.get(id) ?? [],
+        releaseDate: row.release_date, album: row.album ?? null, tagOnly: !joined.has(id), tags: tags.get(id) ?? [],
         artists: pooledCredits.get(id)!,
         ...(coverKnown(row, catalog.now()) ? { cover: true } : {}),
         ...(row.length_ms ? { lengthMs: row.length_ms } : {}),
       };
-    });
-    const listenCounts = Object.fromEntries(finalIds.map((id) => {
+    };
+    const countsOf = (ids: readonly string[]) => Object.fromEntries(ids.map((id) => {
       const listens = info.get(id)!.listens;
       return [id, Math.max(1, listens ?? UNKNOWN_LISTENS)];
     }));
+    const songs: Song[] = finalIds.map((id) => songOf(id, chosenTags, connected));
+    const listenCounts = countsOf(finalIds);
 
     if (songs.length === 0) throw new NoSongsError();
+
+    // ---- Step 8. More songs of the chosen category, next to the pool: the pool itself is the same without a category
+    /**
+     * Only stored songs are added (the shipped ones alone are more than 70 per genre), so this asks the services for nothing
+     * but missing information of the added songs. Closest first: songs of the lists above, then the stored songs whose tags
+     * are most like the listened songs of the genre, weighed by how much they are listened to.
+     */
+    async function moreOf(genre: GenreId): Promise<GenreSongs> {
+      const none: GenreSongs = { id: genre, songs: [], edges: [], relations: [], listenCounts: {}, without: [] };
+      const heardAll = new Set(clean);
+      const free = (id: string) => !heardAll.has(id) && !excluded.has(id);
+      const vectors = vectorizeTags(songs);
+      const mine = songs.filter((song) => inGenre(genre, vectors.get(song.id)!));
+      const lacking = CATEGORY_WANTED - mine.filter((song) => free(song.id)).length;
+      if (lacking <= 0) return none;
+
+      const taste = new Map<string, number>();
+      for (const song of mine) {
+        const vector = vectors.get(song.id)!;
+        if (heardAll.has(song.id)) for (const [tag, x] of vector) taste.set(tag, (taste.get(tag) ?? 0) + x / norm(vector));
+      }
+      const stored = db.songsOfGenre(genre, GENRE_LOOK).filter((row) => !inPool.has(row.id) && free(row.id) && recommendable(row));
+      const like = (row: SongRow) => {
+        if (taste.size === 0) return 1;
+        const { recording, artist } = JSON.parse(row.tags!) as StoredTags;
+        return cosine(taste, new Map([...artist, ...recording].filter((t) => t.count >= 1).map((t) => [t.tag, 1 + Math.log(t.count)])));
+      };
+      const ranked = stored.map((row) => ({ id: row.id, near: r.get(row.id) ?? 0, value: like(row) * Math.log(1 + (row.listens ?? 0)) }))
+        .sort((a, b) => b.near - a.near || byValueThenId(a, b));
+      for (const row of stored) rows.set(row.id, row);
+      for (const [id, list] of db.songArtists(stored.map((row) => row.id))) credits.set(id, list);
+
+      const added = new Map<string, number>();
+      let next = 0;
+      /** The next songs of the ranking, twice as many as needed: the tags of the whole pool decide in the end which of them count as the genre. */
+      const take = async (): Promise<string[]> => {
+        const tried: string[] = [];
+        for (; next < ranked.length && tried.length < 2 * lacking; next++) {
+          const { id } = ranked[next]!;
+          const artist = artistKey(id);
+          if (songKeys.has(sameSongKey(id)) || (added.get(artist) ?? 0) >= GENRE_PER_ARTIST || (perArtist.get(artist) ?? 0) + (added.get(artist) ?? 0) >= PER_ARTIST) continue;
+          songKeys.add(sameSongKey(id));
+          added.set(artist, (added.get(artist) ?? 0) + 1);
+          tried.push(id);
+        }
+        await guard(catalog.loadSongs(tried, 'user', deadline), undefined);
+        for (const [id, row] of db.getSongs(tried)) info.set(id, row);
+        for (const [id, list] of db.songArtists(tried)) pooledCredits.set(id, list);
+        return tried.filter((id) => usable(info.get(id)) && (pooledCredits.get(id)?.length ?? 0) > 0);
+      };
+
+      const ofGenre = new Set(mine.map((song) => song.id));
+      const leave = [...finalIds].reverse().filter((id) => ordinary.has(id) && !ofGenre.has(id) && free(id));
+      const room = POOL_SIZE - finalIds.length + leave.length;
+      const compose = (ids: string[]): GenreSongs => {
+        const without = leave.slice(0, Math.max(0, finalIds.length + ids.length - POOL_SIZE));
+        const all = [...finalIds.filter((id) => !without.includes(id)), ...ids];
+        const lines = linesOf(all);
+        const tags = chooseTags(new Map([...finalIds, ...ids].map(tagInputOf)) as never) as Map<string, Song['tags']>;
+        const isNew = new Set(ids);
+        const touches = (line: { source: string; target: string }) => isNew.has(line.source) || isNew.has(line.target);
+        return {
+          id: genre, songs: ids.map((id) => songOf(id, tags, lines.connected)), edges: lines.edges.filter(touches),
+          relations: lines.relations.filter(touches), listenCounts: countsOf(ids), without,
+        };
+      };
+      // In a pool of another genre most of the first songs may not count: then the next ones are tried as well.
+      let right: string[] = [];
+      for (let round = 0; round < GENRE_ROUNDS && right.length < lacking && next < ranked.length; round++) {
+        const attempt = compose([...right, ...await take()].slice(0, room));
+        const mixed = vectorizeTags(withGenreSongs({ nodes: songs, edges, relations, listenCounts }, attempt).nodes);
+        right = attempt.songs.filter((song) => inGenre(genre, mixed.get(song.id)!)).map((song) => song.id);
+      }
+      return right.length > 0 ? compose(right.slice(0, lacking)) : none;
+    }
+    const more = request.genre ? await moreOf(request.genre) : null;
     if (deadline.aborted) degraded = true;
 
     // Afterwards, in the background: the lists we could not wait for, and those of the songs likely to be recommended.
     const queue = [...new Set(handOverIds)].filter((id) => !catalog.cachedSimilar(id) || stale.includes(id)).slice(0, BACKGROUND_LISTS);
     for (const id of queue) catalog.similar(id, 'background', handOver.signal).catch(() => {});
 
-    return { songs, edges, relations, listenCounts, missing: missingHeard, pendingArtists, degraded };
+    return { songs, edges, relations, listenCounts, missing: missingHeard, pendingArtists, degraded, ...(more ? { genre: more } : {}) };
   }
 
   return { build };

@@ -1,6 +1,7 @@
 // Contract between src/core (pure calculation) and src/ui.
 // Formulas: design docs chapter 5, extended by the onboarding docs chapter 4.
 import type { EraId, GenreId } from './genres.ts';
+import type { SmallGenreId } from './small-genres.ts';
 
 export * from './genres.ts';
 
@@ -22,6 +23,8 @@ export interface Taste {
   /** Key: artist id (any artist in Song.artists counts). Ids that no song has are ignored. At most MAX_ARTISTS. */
   artists: Record<ArtistId, Strength>;
   eras: EraId[];
+  /** Small genres below the chosen big ones (small-genres.ts). Optional: without any, everything is as if there were none. Stays in the browser. */
+  small?: readonly SmallGenreId[];
 }
 
 export const NO_TASTE: Taste = { genres: {}, artists: {}, eras: [] };
@@ -176,8 +179,10 @@ export interface FeedbackEffect {
  * One press of 위로 or 아래로: `id` went from rank `from` to rank `to` and swapped places with `other`.
  * `at` is the time (ms), only a record. `after` is the latest listen at that moment (null: none yet); while it is
  * still the latest, the two songs of the latest move keep the ranks the user gave them.
+ * `list` is the category (genre) whose five were shown; left out for '종합'. The order of the two songs counts in every
+ * list, the exact ranks only in that one.
  */
-export interface Move { id: string; from: number; to: number; at: number; other: string; after?: string | null }
+export interface Move { id: string; from: number; to: number; at: number; other: string; after?: string | null; list?: GenreId }
 
 /** The user's adjustments of the recommendations, oldest first. Stays in the browser. */
 export interface Feedback { removed: string[]; moves: Move[] }
@@ -214,8 +219,11 @@ export interface Recommender {
   /** Does not contain ME. */
   songs: Map<string, Song>;
   links: Link[];
-  /** history is oldest first; the last entry is the latest listen. */
-  recommend(taste: Taste, history: readonly string[], settings: Settings, feedback?: Feedback): Result;
+  /**
+   * history is oldest first; the last entry is the latest listen.
+   * genre: only songs of this genre are recommended ('추천 카테고리'). The scores and the tree are the same as without it.
+   */
+  recommend(taste: Taste, history: readonly string[], settings: Settings, feedback?: Feedback, genre?: GenreId | null): Result;
   /** Old formula (docs 5.6): knows no taste, so nothing without listens. breakdown is null. Removed songs are left out. */
   recommendOld(history: readonly string[], feedback?: Feedback): Result;
 }

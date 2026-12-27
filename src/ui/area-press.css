@@ -1,0 +1,5 @@
+/* 장르 영역 누르기 (area-press.ts): under the mouse the area gets a little stronger. */
+.genre-group { transition: opacity .15s ease; }
+.genre-group[data-hover] { opacity: .22; }
+.genre-label[data-hover] { opacity: 1; text-decoration: underline; text-underline-offset: 2px; }
+.tree[data-area]:not([data-over], :active) { cursor: pointer; }

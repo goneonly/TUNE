@@ -253,7 +253,7 @@ describe('preview in the app', () => {
     await startSignedUp([], true, api);
     expect(plays().map((b) => b.dataset.id)).toEqual(IDS.slice(0, 5));
     expect(asked).toEqual([]);
-    expect($('.credits').textContent).toContain('미리듣기: iTunes');
+    expect($('.menu-page').textContent).toContain('미리듣기: iTunes');
     const pools = api.of('pool').length;
     const made = lastRecommender();
 
@@ -393,6 +393,6 @@ describe('preview in the app', () => {
   it('shows no play buttons when the server has no preview call', async () => {
     await startSignedUp();
     expect(plays()).toHaveLength(0);
-    expect($('.credits').textContent).not.toContain('iTunes');
+    expect($('.menu-page').textContent).not.toContain('iTunes');
   });
 });

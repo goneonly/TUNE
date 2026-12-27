@@ -52,6 +52,16 @@ afterEach(() => {
 });
 
 describe('final pick: the view', () => {
+  it('the heading names the chosen category and goes back without one', () => {
+    const { pick } = setup();
+    const five = SONGS.slice(0, 5);
+    pick.update(five, '재즈');
+    pick.button.click();
+    expect($('.final-pick h2').textContent).toBe('재즈 추천');
+    pick.update(five);
+    expect($('.final-pick h2').textContent).toBe('나를 위한 추천');
+  });
+
   it('the button opens it with heading and platform note, Escape and 닫기 close it, focus goes back', () => {
     const { pick } = setup();
     expect(pick.button.textContent).toBe('최종 선택');

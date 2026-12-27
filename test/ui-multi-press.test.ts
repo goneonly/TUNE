@@ -23,7 +23,7 @@ const latest = () => all('.card[data-latest]').map((c) => c.dataset.key);
 const rows = () => all('.recommendations > .recs .rec-row').map((b) => b.dataset.id);
 const problem = () => $('.notice.problem');
 const asked = (api: FakeApi) => api.of('pool').map((c) => (c.args[0] as PoolRequest).history);
-const isBusy = () => $('.recommendations').hasAttribute('aria-busy');
+const isBusy = () => $('.recommendations > .recs').hasAttribute('aria-busy');
 const basis = () => vi.mocked(lastRecommender().recommend).mock.lastCall![1];
 const menu = (item: string) => { $('.avatar').click(); byText(item).click(); };
 const otherTab = (state: Parameters<typeof save>[0] | null) => {

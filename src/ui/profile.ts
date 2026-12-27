@@ -1,5 +1,6 @@
 /** The sign-up answers: what counts as valid, and how they are put into words. */
 import { ID_PATTERN } from '../api/types';
+import { cleanSmall } from '../core/small-genres';
 import { ERAS, GENRES, MAX_ARTISTS, type ArtistId, type EraId, type GenreId, type Strength, type Taste, type TasteSong } from '../core/types';
 import { cleanPlatform, type PlatformId } from './platform';
 import { asObject, letters } from './text';
@@ -13,7 +14,7 @@ export interface Profile extends Taste {
   platform: PlatformId;
 }
 
-/** What may be sent to the server: the taste, and nothing else from the profile (no name, no year of birth, no artist names). */
+/** What may be sent to the server: the taste, and nothing else from the profile (no name, no year of birth, no artist names, no small genres). */
 export const tasteOf = ({ genres, artists, eras }: Taste): Taste => ({ genres: { ...genres }, artists: { ...artists }, eras: [...eras] });
 
 export const MAX_NAME = 20;
@@ -58,6 +59,7 @@ export function cleanProfile(value: unknown): Profile | null {
   if (!genres.length) return null;
   const { birthYear, eras } = value;
   const names = isRecord(value.artistNames) ? value.artistNames : {};
+  const small = cleanSmall(value.small, (big) => genres.some(([id]) => id === big));
   const artists = choicesFrom(value.artists, (id) => ID_PATTERN.test(id) && typeof names[id] === 'string' && names[id] !== '').slice(0, MAX_ARTISTS);
   return {
     name: cleanName(value.name),
@@ -66,6 +68,8 @@ export function cleanProfile(value: unknown): Profile | null {
     artists: Object.fromEntries(artists),
     artistNames: Object.fromEntries(artists.map(([id]) => [id, names[id] as string])),
     eras: ERAS.map((era) => era.id).filter((id) => Array.isArray(eras) && eras.includes(id)),
+    // Left out when nothing was chosen, as in profiles saved before there were small genres.
+    ...(small.length ? { small } : {}),
     // Profiles saved before there was a choice have no platform: they get the default (YouTube).
     platform: cleanPlatform(value.platform),
   };

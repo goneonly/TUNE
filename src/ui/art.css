@@ -21,5 +21,5 @@
 /* On a final-pick card the generated wave picture and the cover share one layer under the rank badge. */
 .fp-art-layer { position: absolute; inset: 0; display: block; }
 /* Search results: a small tile before the song's name, centred on the line. */
-.search-tile { flex: none; align-self: center; width: 22px; height: 22px; border-radius: 4px; }
-.search-artist-mark { background: var(--fill-hover); border-radius: 50%; }
+.search-popup .search-tile { flex: none; align-self: center; width: 22px; height: 22px; border-radius: 4px; }
+.search-popup .search-artist-mark { background: var(--fill-hover); border-radius: 50%; }

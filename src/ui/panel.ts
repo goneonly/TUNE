@@ -6,10 +6,11 @@ import type { PreviewResponse } from '../api/types';
 import {
   FEEDBACK, ME, SETTING_RANGES, type Breakdown, type Recommendation, type RelationKind, type Result, type Settings, type Strength, type TasteSong,
 } from '../core/types';
+import { smallGenreLabel } from '../core/small-genres';
 import { h, setAttrs, svg, syncRows } from './dom';
 import './feedback.css';
 import { eraLabel, genreLabel, reasonText, STRENGTH_LABELS, type Profile } from './profile';
-import { createPreviewPlayer, PREVIEW_TEXTS, type PreviewNow } from './preview';
+import { createPreviewPlayer, type PreviewNow } from './preview';
 import { pathTo } from './select';
 import { num, percents, subtraction } from './text';
 import { songFacts, type KnownSong } from './art';
@@ -33,10 +34,18 @@ export interface PanelView {
   settings: Settings;
   /** Only stored songs were used, because an outside service had trouble. */
   degraded: boolean;
+  /** Name of the chosen category (category.ts); null or left out for 종합. */
+  category?: string | null;
+  /** 취향 되감기 (rewind.ts): the list is one of earlier, to look at only; the line says which. */
+  rewound?: string | null;
 }
 
 export interface PanelOptions {
+  /** '추천 카테고리' (category.ts): stands above '추천 5곡', and only there. */
+  categories?: HTMLElement;
   song: (id: string) => KnownSong;
+  /** Big and small genre of a song in words; null when unknown. */
+  genre?: (id: string) => string | null;
   onSelect: (id: string, formula: Formula) => void;
   onBack: () => void;
   onMe: () => void;
@@ -128,6 +137,15 @@ export function createPanel(options: PanelOptions) {
   // ---- Recommendations ----------------------------------------------------
 
   const listTitle = h('h2', { tabindex: -1 }, '추천 5곡');
+  /** Hidden from screen readers: the message above the graph and the slider of the rewind say the same. */
+  const line = h('p', { class: 'panel-line', 'aria-hidden': 'true', hidden: true });
+  let looking: string | null = null;
+  let rewound: string | null = null;
+  function writeLine(): void {
+    line.textContent = rewound ?? looking ?? '';
+    line.hidden = !line.textContent;
+    line.classList.toggle('looking', rewound === null);
+  }
   const balanceButton = h('button', { type: 'button', class: 'balance', title: '내 취향 보기' });
   balanceButton.addEventListener('click', options.onMe);
   const list = h('ol', { class: 'recs' });
@@ -172,7 +190,7 @@ export function createPanel(options: PanelOptions) {
           const tool = el.dataset.tool as Tool;
           const end = (tool === 'up' && i === 0) || (tool === 'down' && i === recs.length - 1);
           el.dataset.id = rec.id;
-          setAttrs(el, { 'aria-label': TOOL_LABELS[tool](title), title: TOOL_LABELS[tool](title), 'aria-disabled': end ? 'true' : null });
+          setAttrs(el, { 'aria-label': TOOL_LABELS[tool](title), title: TOOL_LABELS[tool](title), 'aria-disabled': end || view.rewound ? 'true' : null });
         }
       }
       if (play) player?.assign(play, rec.id);
@@ -181,6 +199,7 @@ export function createPanel(options: PanelOptions) {
       setAttrs(row, {
         title: label(rec.id),
         'aria-current': view.formula === formula && view.selected === rec.id ? 'true' : null,
+        'aria-disabled': view.rewound ? 'true' : null,
         'aria-label': `${rec.rank}위 ${label(rec.id)}${mark ? `, ${mark}` : ''}, 점수 ${num(rec.score, 3)}`,
       });
       const rank = h('b', { class: 'rank' }, String(rec.rank));
@@ -205,7 +224,9 @@ export function createPanel(options: PanelOptions) {
   const openCompare = button('go', '옛 공식과 비교', () => options.onCompare(true));
 
   const listPage = h('section', { class: 'page recommendations' },
-    closeCompare, listTitle, balanceButton, list, comparison, shortage, savedOnly, h('div', { class: 'extras' }, settings, openCompare));
+    options.categories ?? null, closeCompare, listTitle, line, balanceButton, list, comparison, shortage, savedOnly, h('div', { class: 'extras' }, settings, openCompare));
+  const letGo = () => { listPage.style.removeProperty('--held'); };
+  settings.addEventListener('toggle', letGo);
 
   // ---- One song -----------------------------------------------------------
 
@@ -213,6 +234,7 @@ export function createPanel(options: PanelOptions) {
   const songTitle = h('h2', { tabindex: -1 });
   const songArtist = h('p', { class: 'artist' });
   const songFactsLine = h('p', { class: 'song-facts' });
+  const songGenre = h('p', { class: 'song-facts song-genre' });
   const songRank = h('p', { class: 'song-rank' });
   const songTile = h('div', { class: 'big-tile' });
   const songBody = h('div');
@@ -224,7 +246,7 @@ export function createPanel(options: PanelOptions) {
   const songPlay = player?.button() ?? null;
   const songFull = player?.link() ?? null;
   const songPage = h('section', { class: 'page details' },
-    backToList, h('div', { class: 'song-head' }, songTile, h('div', {}, songRank, songTitle, songArtist, songFactsLine)),
+    backToList, h('div', { class: 'song-head' }, songTile, h('div', {}, songRank, songTitle, songArtist, songGenre, songFactsLine)),
     player ? h('div', { class: 'song-actions' }, songPlay, songFull) : null, listen, songBody);
 
   /** Steps that are unfolded; they stay so for the next song. */
@@ -366,6 +388,7 @@ export function createPanel(options: PanelOptions) {
     );
     meBody.replaceChildren(
       block('장르', chips(choices(profile.genres, (id) => genreLabel(id as Parameters<typeof genreLabel>[0])))),
+      ...(profile.small?.length ? [block('세부 장르', chips(profile.small.map((id) => [smallGenreLabel(id), null])))] : []),
       block('가수', artists.length ? chips(artists) : none()),
       block('시대', profile.eras.length ? chips(profile.eras.map((id) => [eraLabel(id), null])) : none()),
       block(`취향 곡 ${tasteSongs.length}`, h('ul', { class: 'songs' }, ...tasteSongs.map((s) =>
@@ -377,8 +400,7 @@ export function createPanel(options: PanelOptions) {
 
   // ---- Putting it together ------------------------------------------------
 
-  const credits = h('p', { class: 'credits' }, '데이터: ListenBrainz, MusicBrainz (태그 CC BY-NC-SA 3.0) · 앨범 표지: Cover Art Archive', player ? ` · ${PREVIEW_TEXTS.credit}` : null);
-  const el = h('aside', { 'aria-label': '추천과 점수' }, listPage, songPage, mePage, player?.status ?? null, credits);
+  const el = h('aside', { 'aria-label': '추천과 점수' }, listPage, songPage, mePage, player?.status ?? null);
   // Pages change under the pointer, so the second half of a double click must not press what appeared there.
   el.addEventListener('click', (e) => {
     if (e.detail > 1 && (e.target as Element).closest('button')) e.stopPropagation();
@@ -388,15 +410,27 @@ export function createPanel(options: PanelOptions) {
 
   function update(view: PanelView): void {
     const { page, compare, formula, results, history } = view;
+    const category = view.category ?? null;
+    const listName = category ? `${category} 추천 5곡` : '추천 5곡';
     const result = results[formula] ?? results.new;
     const recs = result.recommendations;
     listPage.hidden = page !== 'list';
     songPage.hidden = page !== 'song';
     mePage.hidden = page !== 'me';
 
-    listTitle.textContent = compare ? '공식 비교' : '추천 5곡';
+    listTitle.textContent = compare ? '공식 비교' : listName;
     closeCompare.hidden = comparison.hidden = !compare;
-    openCompare.hidden = list.hidden = balanceButton.hidden = compare;
+    list.hidden = balanceButton.hidden = compare;
+    if (options.categories) options.categories.hidden = compare;
+    if (page !== 'list' || compare) letGo();
+    // The old formula knows no categories: it is compared with 종합 only.
+    openCompare.hidden = compare || category !== null;
+    rewound = view.rewound ?? null;
+    writeLine();
+    setAttrs(listPage, { 'data-frozen': rewound !== null });
+    setAttrs(balanceButton, { 'aria-disabled': rewound === null ? null : 'true' });
+    openCompare.disabled = rewound !== null;
+    for (const { input } of sliders) input.disabled = rewound !== null;
     balanceButton.replaceChildren(...balance(results.new.tasteWeight, history.length));
     fillList(list, 'new', compare ? [] : recs, view);
     (['new', 'old'] as const).forEach((which, i) => {
@@ -411,15 +445,19 @@ export function createPanel(options: PanelOptions) {
     });
     savedOnly.hidden = !view.degraded;
     shortage.hidden = compare || recs.length >= 5;
-    shortage.textContent = recs.length ? `조건에 맞는 곡이 ${recs.length}곡뿐이에요.` : '추천할 곡을 찾지 못했어요. 취향을 다시 고르거나 다른 노래를 들어 보세요.';
+    shortage.textContent = category
+      ? recs.length ? `추천할 수 있는 ${category} 노래가 ${recs.length}곡뿐이에요.` : `추천할 수 있는 ${category} 노래가 없어요. 다른 카테고리를 고르거나 노래를 더 들어 보세요.`
+      : recs.length ? `조건에 맞는 곡이 ${recs.length}곡뿐이에요.` : '추천할 곡을 찾지 못했어요. 취향을 다시 고르거나 다른 노래를 들어 보세요.';
 
     const rec = recs.find((r) => r.id === view.selected);
     if (page === 'song' && rec) {
       const { title, artist } = song(rec.id);
-      backToList.textContent = compare ? '공식 비교' : '추천 5곡';
-      songRank.textContent = formula === 'new' ? `추천 ${rec.rank}위` : `옛 공식 ${rec.rank}위`;
+      backToList.textContent = compare ? '공식 비교' : listName;
+      songRank.textContent = formula === 'new' ? `${category ? `${category} ` : ''}추천 ${rec.rank}위` : `옛 공식 ${rec.rank}위`;
       songTitle.textContent = title;
       songArtist.textContent = artist;
+      songGenre.textContent = options.genre?.(rec.id) ?? '';
+      songGenre.hidden = !songGenre.textContent;
       songFactsLine.textContent = songFacts(song(rec.id));
       songFactsLine.hidden = !songFactsLine.textContent;
       songTile.replaceChildren(tile(rec.id, song(rec.id).cover));
@@ -449,7 +487,18 @@ export function createPanel(options: PanelOptions) {
     player,
     /** Marks the list of recommendations as being replaced: songs are being looked for. */
     busy(on: boolean): void {
-      setAttrs(listPage, { 'aria-busy': on ? 'true' : null, 'data-busy': on });
+      // Only the songs are busy for a screen reader: the categories above them can be used meanwhile.
+      for (const songs of [list, comparison]) setAttrs(songs, { 'aria-busy': on ? 'true' : null });
+      setAttrs(listPage, { 'data-busy': on });
+    },
+    /** On a phone the message above the graph is off the screen after a choice of the category: the same words below the heading. */
+    looking(text: string | null): void {
+      looking = text;
+      writeLine();
+    },
+    /** Before another category is shown: on a phone the list page does not get shorter than it is now (category.css). */
+    hold(): void {
+      if (!listPage.hidden) listPage.style.setProperty('--held', `${listPage.offsetHeight}px`);
     },
     /** Moves the focus to the heading of the page, or back to the row of a song. */
     focus(id?: string): void {
