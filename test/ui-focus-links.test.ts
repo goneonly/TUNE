@@ -297,7 +297,7 @@ describe('연결 강조', () => {
 
   it('names of the lens belong to the right side', async () => {
     await make({ whole: false });
-    const spots: SceneNode[] = [...NODES(), node('near', ME, 250, 330)];
+    const spots: SceneNode[] = [...NODES(), node('near', ME, 250, 330), node('child', 'b', 230, 270)];
     document.body.replaceChildren();
     const tree = createTree({ song: (id) => ({ id, title: id, artist: '가수' }), name: () => '지원', reason: () => null, onPress: () => {}, onResize: () => {}, isNarrow: () => false });
     document.body.replaceChildren(tree.el, tree.controls);
@@ -309,7 +309,7 @@ describe('연결 강조', () => {
     await wait(400);
     expect(lit()).toContain('b');
     const names = all('.lens-name').filter((el) => el.getAttribute('display') !== 'none');
-    expect(names.map((el) => el.dataset.id)).toContain('near');
+    expect(names.map((el) => el.dataset.id)).toEqual(expect.arrayContaining(['near', 'child']));
     for (const el of names) expect(el.classList.contains('lit')).toBe(lit().includes(el.dataset.id!));
   });
 
@@ -426,6 +426,25 @@ describe('추천 흐름', () => {
     tree.select(null);
     await wait(600);
     expect(light()).toBeNull();
+  });
+
+  it('a wait for the light does not outlive the next scene', async () => {
+    const tree = await make();
+    tree.select('c');
+    tree.update(scene(), 'adjust', true);
+    tree.flow('c');
+    tree.update(scene(), 'adjust', true);
+    await wait(700);
+    expect(light()).toBeNull();
+  });
+
+  it('the marked path follows the zoom with reduced motion too', async () => {
+    const tree = await make({ still: true });
+    tree.select('c');
+    tree.flow('c');
+    wheel(-300);
+    expect(place('c')[0]).not.toBeCloseTo(150, 0);
+    expect(Number(all('.flow-glow')[3]!.getAttribute('cx'))).toBeCloseTo(place('c')[0], 0);
   });
 
   it('is only for red songs', async () => {

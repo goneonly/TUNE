@@ -11,10 +11,11 @@ export const REWIND_STEP_MS = 1200;
 export const REWIND_MOST = 30;
 
 export const REWIND_TEXTS = {
-  button: '되감기',
+  /** On a phone only the second part fits (rewind.css). */
+  button: ['추천 ', '변화 보기'],
   title: '노래를 하나씩 들을 때마다 추천이 어떻게 바뀌었는지 봐요',
-  none: '들은 노래가 없어서 되감을 수 없어요. 노래를 들으면 쓸 수 있어요.',
-  group: '취향 되감기',
+  none: '아직 들은 노래가 없어서 볼 변화가 없어요. 노래를 들으면 쓸 수 있어요.',
+  group: '추천 변화 보기',
   start: '가입 직후',
   now: '지금',
   slider: '몇 번째 노래까지 들었을 때',
@@ -26,8 +27,8 @@ export const REWIND_TEXTS = {
   honest: '지금 노래 모음으로 다시 계산한 모습이에요',
   missing: (songs: number) => `모음에 없는 ${songs}곡은 뺐어요`,
   /** The line in the panel. */
-  panel: (n: number) => (n ? `되감기: ${n}번째 노래까지 들었을 때` : '되감기: 가입 직후'),
-  opened: '되감기를 열었어요. 노래를 누르거나 추천을 바꾸는 것은 닫을 때까지 쉬어요.',
+  panel: (n: number) => (n ? `${n}번째 노래까지 들었을 때의 추천` : '가입 직후의 추천'),
+  opened: '추천 변화 보기를 열었어요. 노래를 누르거나 추천을 바꾸는 것은 닫을 때까지 쉬어요.',
   closed: '지금으로 돌아왔어요.',
 };
 
@@ -45,7 +46,8 @@ export interface RewindOptions {
 }
 
 export function createRewind({ describe, onOpen, onNothing, onStep, onRest, onClose }: RewindOptions) {
-  const button = h('button', { type: 'button', class: 'quiet rewind-button', title: REWIND_TEXTS.title }, REWIND_TEXTS.button);
+  const button = h('button', { type: 'button', class: 'quiet rewind-button', 'aria-label': REWIND_TEXTS.button.join(''), title: REWIND_TEXTS.title },
+    h('span', { class: 'rewind-long' }, REWIND_TEXTS.button[0]), REWIND_TEXTS.button[1]);
   const play = h('button', { type: 'button', class: 'rewind-play' });
   const slider = h('input', { type: 'range', min: 0, step: 1, 'aria-label': REWIND_TEXTS.slider });
   const text = h('p', { class: 'rewind-step', 'aria-hidden': 'true' });
@@ -138,8 +140,9 @@ export function createRewind({ describe, onOpen, onNothing, onStep, onRest, onCl
     available(yes: boolean): void {
       setAttrs(button, { 'aria-disabled': yes ? null : 'true', title: yes ? REWIND_TEXTS.title : REWIND_TEXTS.none });
     },
-    /** `missing`: how many songs of the listens are not in the pool. Starts at now. */
-    open(listens: number, missing: number): void {
+    /** `missing`: how many songs of the listens are not in the pool. `height`: of the row it stands for. Starts at now. */
+    open(listens: number, missing: number, height: number): void {
+      el.style.setProperty('--row', `${height}px`);
       on = true;
       count = at = listens;
       slider.max = String(count);

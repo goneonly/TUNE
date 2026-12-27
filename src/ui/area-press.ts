@@ -7,6 +7,10 @@ import type { GenreId } from '../core/types';
 export const AREA_MS = 450;
 /** A small area does not get larger than this, or its few songs would lie far apart. */
 export const AREA_MOST = 4;
+/** An empty place counts for the area only this far from every song (from its edge, in px): a missed click on a song must not move the view. */
+export const AREA_CLEAR = 24;
+/** And only this long after the last press on a song. */
+export const AREA_QUIET_MS = 700;
 /** Room between the area and the edge of the graph, in px. */
 const MARGIN = 16;
 
@@ -42,6 +46,19 @@ export function fitView({ circles }: GenreGroup, { width, height }: { width: num
   const k = Math.min(AREA_MOST, Math.max(1, Math.min((width - 2 * MARGIN) / (right - left), (height - 2 * MARGIN) / (bottom - top))));
   const shift = (size: number, middle: number) => Math.min(0, Math.max(size * (1 - k), size / 2 - k * middle));
   return { k, x: shift(width, (left + right) / 2), y: shift(height, (top + bottom) / 2) };
+}
+
+/** Room around the five songs of a category, for their names. */
+const NAMES = { x: 80, y: 48 };
+
+/** The view, no closer than `most`, in which all these places can be seen with room for the names. */
+export function fitPlaces(places: readonly Place[], { width, height }: { width: number; height: number }, most: number): Place & { k: number } {
+  const [xs, ys] = [places.map((p) => p.x), places.map((p) => p.y)];
+  const room = { x: Math.min(NAMES.x, width * 0.15), y: Math.min(NAMES.y, height * 0.1) };
+  const axis = (all: number[], size: number, margin: number) => (size - 2 * margin) / Math.max(1, Math.max(...all) - Math.min(...all));
+  const k = Math.min(most, Math.max(1, Math.min(axis(xs, width, room.x), axis(ys, height, room.y))));
+  const shift = (size: number, all: number[]) => Math.min(0, Math.max(size * (1 - k), size / 2 - (k * (Math.min(...all) + Math.max(...all))) / 2));
+  return { k, x: shift(width, xs), y: shift(height, ys) };
 }
 
 /** Whether two views look the same: within `px` on the screen and `share` of the zoom. */

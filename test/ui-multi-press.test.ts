@@ -232,6 +232,25 @@ describe('when songs fail', () => {
     expect(stored().history).toEqual(full);
   });
 
+  it.each(['beforeunload', 'pagehide'])('a reload (%s) breaks off the request: nothing is taken back', async (type) => {
+    const api = await held();
+    await pick(NEW, '새 노래', api);
+    await wait(QUIET);
+    expect(stored().history).toEqual([NEW]);
+    window.dispatchEvent(new Event(type));
+    api.open('pool').at(-1)!.reject(offline);
+    await wait(0);
+    expect(stored().history).toEqual([NEW]);
+    expect(problem().hidden).toBe(true);
+    // The page stayed after all: it asks again, and now a failure counts.
+    const count = api.of('pool').length;
+    await wait(3000);
+    expect(api.of('pool')).toHaveLength(count + 1);
+    api.open('pool').at(-1)!.reject(offline);
+    await wait(0);
+    expect(stored().history).toEqual([]);
+  });
+
   it('a total failure keeps those in the pool, and the retry asks for all of them', async () => {
     const api = await held();
     press(card(S.s07));

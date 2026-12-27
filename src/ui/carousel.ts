@@ -8,6 +8,7 @@
 import './carousel.css';
 import type { Song } from '../core/types';
 import { addCover } from './art';
+import { createBackClose } from './back-close';
 import { coverUrl } from './cover';
 import { h } from './dom';
 import { MUSIC_PLATFORMS, songUrl, type PlatformId } from './platform';
@@ -94,10 +95,11 @@ export function createFinalPick({ platform, openUrl = (url) => void window.open(
   let viewWidth = 0;
   let cardWidth = FALLBACK_PITCH - 24;
 
+  /** The small cover is there already (the list has it) and shows until the large one has come: a new one can take the server many seconds. */
   function cardContent(song: Song, rank: number): Node[] {
     const img = h('img', { class: 'fp-art', src: coverUrl(song.id), alt: '', draggable: 'false', width: 240, height: 200 });
     return [
-      h('span', { class: 'fp-art-box', 'aria-hidden': 'true' }, addCover(h('span', { class: 'fp-art-layer' }, img), song, 500),
+      h('span', { class: 'fp-art-box', 'aria-hidden': 'true' }, addCover(addCover(h('span', { class: 'fp-art-layer' }, img), song, 250), song, 500),
         h('span', { class: 'fp-rank' }, String(rank))),
       h('span', { class: 'fp-text' },
         h('span', { class: 'fp-title' }, song.title),
@@ -359,6 +361,7 @@ export function createFinalPick({ platform, openUrl = (url) => void window.open(
     // 닫기 first: focus on a card would stop the drift. Tab goes on to the cards.
     closeButton.focus({ preventScroll: true });
     startLoop();
+    back.opened();
   }
 
   function close(refocus = true): void {
@@ -371,8 +374,18 @@ export function createFinalPick({ platform, openUrl = (url) => void window.open(
     document.documentElement.removeAttribute('data-final-pick');
     hovering = dragging = false;
     pointer = null;
-    if (refocus) button.focus();
+    if (refocus) button.focus({ preventScroll: true });
+    back.closed();
   }
+
+  const back = createBackClose('final-pick', {
+    isOpen, close: () => close(),
+    open: () => {
+      // Nothing opens over the questions of the sign-up.
+      if (!button.closest('[inert], [hidden]')) open();
+      return isOpen();
+    },
+  });
 
   button.addEventListener('click', open);
   closeButton.addEventListener('click', () => close());

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ME } from '../src/core/types';
-import { boxOf, LENS_DISTORTION, LENS_GROWTH, LENS_NAMES, LENS_RADIUS, lensPoint, overlaps, pickNames, type NameCandidate } from '../src/ui/lens';
-import { HOME_SHARE } from '../src/ui/tree';
+import { boxOf, LENS_DISTORTION, LENS_GROWTH, LENS_NAMES, LENS_RADIUS, lensFor, lensPoint, overlaps, pickNames, type NameCandidate } from '../src/ui/lens';
+import { FOLLOW_AFTER_MS, HOME_SHARE } from '../src/ui/tree';
 import { $, all, byText, card, S, startSignedUp, stored, wait } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
@@ -46,6 +46,24 @@ describe('the lens maths', () => {
     expect(Math.atan2(p.y - 100, p.x - 100)).toBeCloseTo(1.1);
     expect(lensPoint(at(60), centre, 0)).toMatchObject({ ...at(60), scale: 1 });
     expect(away(lensPoint(at(60), centre, 0.5))).toBeLessThan(away(lensPoint(at(60), centre, 1)));
+  });
+});
+
+describe('the lens that draws a song where it was seen', () => {
+  it('finds the centre behind the song', () => {
+    for (const [dx, dy] of [[0, 0], [5, 0], [-12, 20], [30, -25]] as const) {
+      const from = { x: 200, y: 150 };
+      const to = { x: 200 + dx, y: 150 + dy };
+      const drawn = lensPoint(from, lensFor(from, to));
+      expect(Math.hypot(drawn.x - to.x, drawn.y - to.y)).toBeLessThan(0.1);
+      expect(drawn.inside).toBe(true);
+    }
+  });
+
+  it('comes as close as a lens can when the song is too far away', () => {
+    const drawn = lensPoint({ x: 0, y: 0 }, lensFor({ x: 0, y: 0 }, { x: 300, y: 0 }));
+    expect(drawn.x).toBeCloseTo(0.302 * LENS_RADIUS, 0);
+    expect(drawn.y).toBeCloseTo(0);
   });
 });
 
@@ -138,7 +156,7 @@ describe('the graph with the mouse', () => {
   it('with reduced motion the view jumps', async () => {
     await startSignedUp([], true);
     mouse('pointermove', 0, 0);
-    await wait(20);
+    await wait(FOLLOW_AFTER_MS + 30);
     expect(zoomOf().x).toBeCloseTo(0, 5);
   });
 
@@ -283,6 +301,72 @@ describe('the graph with the mouse', () => {
     mouse('pointermove', 200, 150);
     await wait(500);
     expect(zoomOf().x).not.toBeCloseTo(before.x, 1);
+  });
+
+  /** A straight movement of the mouse, one step per frame. */
+  const dash = async (from: [number, number], to: [number, number], steps = 14) => {
+    for (let i = 1; i <= steps; i++) {
+      mouse('pointermove', from[0] + ((to[0] - from[0]) * i) / steps, from[1] + ((to[1] - from[1]) * i) / steps);
+      await wait(16);
+    }
+  };
+  const others = () => all('.card').map((c) => c.dataset.key!).filter((id) => id !== ME);
+
+  it('a straight reach for a song ends on it, near and far, although the view and the lens follow the mouse', async () => {
+    const starts: [number, number][] = [[600, 400], [250, 500], [450, 120]];
+    let tried = 0;
+    for (const start of starts) {
+      for (const n of [0, 3, 6, 9, 12]) {
+        localStorage.clear();
+        await startSignedUp([], false);
+        mouse('pointermove', ...start);
+        await wait(1500);
+        const id = others()[n]!;
+        const seen = place(id);
+        if (Math.hypot(seen[0] - start[0], seen[1] - start[1]) < 30 || seen[0] < 5 || seen[0] > W - 5 || seen[1] < 5 || seen[1] > H - 5) continue;
+        tried++;
+        await dash(start, seen);
+        await wait(500);
+        expect(Math.hypot(place(id)[0] - seen[0], place(id)[1] - seen[1])).toBeLessThan(3);
+        expect(card(id).hasAttribute('data-hover')).toBe(true);
+      }
+    }
+    expect(tried).toBeGreaterThan(8);
+  });
+
+  it('the view stands still under a moving mouse, also when it stutters, and follows once it has rested on an empty place', async () => {
+    await startSignedUp([], false);
+    mouse('pointermove', 450, 300);
+    await wait(1500);
+    const before = { ...zoomOf() };
+    await dash([450, 300], [200, 60]);
+    await wait(FOLLOW_AFTER_MS - 60);
+    expect(zoomOf()).toMatchObject(before);
+    await dash([200, 60], [1, 1]);
+    expect(zoomOf()).toMatchObject(before);
+    await wait(1500);
+    expect(zoomOf().x).toBeGreaterThan(before.x + 20);
+  });
+
+  it('after a zoom every name lies beside its own song, and no song has two', async () => {
+    await startSignedUp([], false);
+    mouse('pointermove', 500, 330);
+    await wait(1500);
+    expect(all('.lens-name').some((el) => el.getAttribute('display') !== 'none')).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      $('svg.tree').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -60, clientX: 500, clientY: 330 }));
+      // At once, not only when the zoom has ended.
+      const names = all('.lens-name').filter((el) => el.getAttribute('display') !== 'none');
+      for (const el of names) {
+        const [x, y] = /translate\(([-\d.]+),([-\d.]+)\)/.exec(el.getAttribute('transform')!)!.slice(1).map(Number) as [number, number];
+        const [sx, sy] = place(el.dataset.id!);
+        expect(Math.hypot(x - sx, y - sy)).toBeLessThan(60);
+      }
+      await wait(120);
+    }
+    await wait(3000);
+    const shown = all('.label').filter((el) => el.getAttribute('display') !== 'none' && el.childNodes.length).map((el) => el.dataset.id ?? el.dataset.key);
+    expect(new Set(shown).size).toBe(shown.length);
   });
 
   it('shows titles of the songs near the mouse, at most 10, and none when the keyboard takes over', async () => {

@@ -28,7 +28,7 @@ export const GROUP_TEXTS = {
   toggle: '장르 영역',
   toggleTitle: '같은 장르 노래가 모인 곳을 옅은 색으로 보여 줘요',
   legendTitle: '장르 영역',
-  legendNote: '같은 장르 노래가 3곡 이상 모인 곳을 옅은 색으로 칠하고 장르 이름을 적어요. 그래프 아래 장르 영역 버튼으로 끄고 켜요.',
+  legendNote: '같은 장르 노래가 3곡 이상 모인 곳을 옅은 색으로 칠하고 장르 이름을 적어요. 영역의 빈 곳이나 이름을 누르면 그 장르를 추천해요. 그래프 아래 장르 영역 버튼으로 끄고 켜요.',
 };
 
 export const GROUPS_KEY = 'tune:groups';

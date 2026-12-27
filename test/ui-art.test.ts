@@ -51,7 +51,8 @@ describe('art: covers over the generated pictures', () => {
     const [first, second] = [...document.querySelectorAll<HTMLElement>('.fp-track button.fp-card')];
     const box = first!.querySelector('.fp-art-box')!;
     expect(box.querySelector('.fp-art')).not.toBeNull();
-    expect(box.querySelector<HTMLImageElement>('.cover-art')!.getAttribute('src')).toBe(`/api/cover/${mk(1).id}?size=500`);
+    // The small one, which the list has already, shows until the large one on top of it has come.
+    expect([...box.querySelectorAll('.cover-art')].map((img) => img.getAttribute('src'))).toEqual([250, 500].map((size) => `/api/cover/${mk(1).id}?size=${size}`));
     expect(box.lastElementChild!.classList.contains('fp-rank')).toBe(true);
     expect(second!.querySelector('.cover-art')).toBeNull();
     expect(second!.querySelector('.fp-art')).not.toBeNull();

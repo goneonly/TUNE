@@ -116,6 +116,11 @@ export function createEffectPreview({ canvas, spotOf, compute, onShow }: EffectP
     },
     /** Over at once; the song has to be rested on anew. */
     clear,
+    /** How many of the circles a box on the graph would hide. */
+    hidden: (box: { left: number; right: number; top: number; bottom: number }): number => (shown?.circles ?? []).filter(({ id }) => {
+      const at = spotOf(id);
+      return at !== null && at.x > box.left - LEAST_RADIUS && at.x < box.right + LEAST_RADIUS && at.y > box.top - LEAST_RADIUS && at.y < box.bottom + LEAST_RADIUS;
+    }).length,
     /** The line for the tooltip of this song, while it is shown. */
     line: (id: string): HTMLElement | null => (shown?.id === id ? h('span', { class: 'effect-line' }, shown.text) : null),
   };

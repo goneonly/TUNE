@@ -9,7 +9,8 @@ import { AREA_MS, areaAt, fitView, sameArea } from '../src/ui/area-press';
 import { EFFECT_REST_MS, effectOf, effectText } from '../src/ui/preview-effect';
 import { REWIND_STEP_MS, REWIND_TEXTS } from '../src/ui/rewind';
 import { STORAGE_KEY } from '../src/ui/storage';
-import { HOME_SHARE } from '../src/ui/tree';
+import type { SceneNode } from '../src/ui/select';
+import { createTree, HOME_SHARE } from '../src/ui/tree';
 import { $, all, artistId, byText, card, fakeApi, type FakeApi, flush, looks, offline, press, save, songId, start, wait } from './ui-stub';
 
 // d3 keeps the clock and the animation frames it finds when it is loaded; these follow the fake time, so the glides of the view do too.
@@ -91,7 +92,7 @@ function spotIn(genre: GenreId): [number, number] {
       const nearest = circles.filter((o) => Math.hypot(o.cx - px, o.cy - py) <= o.r).sort((p, q) => Math.hypot(p.cx - px, p.cy - py) - Math.hypot(q.cx - px, q.cy - py))[0];
       const [sx, sy] = [x + k * px, y + k * py];
       if (nearest?.genre !== genre || sx < 0 || sy < 0 || sx > 904 || sy > 687) continue;
-      if (songs.some(([qx, qy]) => Math.hypot(qx - sx, qy - sy) < 27) || names.some(([qx, qy]) => Math.hypot(x + k * qx - sx, y + k * qy - sy) < 30)) continue;
+      if (songs.some(([qx, qy]) => Math.hypot(qx - sx, qy - sy) < 40) || names.some(([qx, qy]) => Math.hypot(x + k * qx - sx, y + k * qy - sy) < 30)) continue;
       return [sx, sy];
     }
   }
@@ -164,6 +165,24 @@ describe('누르기 전 미리 보기', () => {
     expect([saved(), api.calls.length]).toEqual([before, calls]);
     pointer('pointerleave', 0, 0);
     expect([all('.effect-come').length, all('[data-going], [aria-description], .keep-lit').length]).toEqual([0, 0]);
+  });
+
+  it('the keyboard focus gives it too, in the description of the song', async () => {
+    await open();
+    const key = (k: string) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const id = changing();
+    // jsdom only guesses at :focus-visible.
+    const { matches } = Element.prototype;
+    const guess = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+      return selector === ':focus-visible' ? document.activeElement === this : matches.call(this, selector);
+    });
+    card(id).focus();
+    await wait(EFFECT_REST_MS + 50);
+    expect(card(id).getAttribute('aria-description')).toBe(effectText(expected(id)));
+    expect(line()).toBe(effectText(expected(id)));
+    key('Escape');
+    expect(card(id).hasAttribute('aria-description')).toBe(false);
+    guess.mockRestore();
   });
 
   it('ends at once on a press, a zoom, a drag and a new scene', async () => {
@@ -368,7 +387,7 @@ describe('취향 되감기', () => {
   };
   const isOpen = () => !$('.rewind').hidden;
   const begin = async () => {
-    byText('되감기').click();
+    byText('추천 변화 보기').click();
     await flush();
   };
   const words = () => $('.rewind-step').textContent;
@@ -405,7 +424,7 @@ describe('취향 되감기', () => {
     await wait(400);
     expect([isOpen(), $('.below-tree').hidden]).toEqual([false, false]);
     expect(rows()).toEqual(now);
-    expect(document.activeElement).toBe(byText('되감기'));
+    expect(document.activeElement).toBe(byText('추천 변화 보기'));
     expect([saved(), api.calls.length]).toEqual([before, calls]);
   });
 
@@ -541,7 +560,7 @@ describe('취향 되감기', () => {
 
   it('without listens the button gives the reason', async () => {
     await open([]);
-    expect(byText('되감기').getAttribute('aria-disabled')).toBe('true');
+    expect(byText('추천 변화 보기').getAttribute('aria-disabled')).toBe('true');
     await begin();
     expect(isOpen()).toBe(false);
     expect($('.notice').textContent).toContain(REWIND_TEXTS.none);
@@ -561,4 +580,128 @@ it('the search for more songs of a genre is told in the panel too, once for scre
   api.open('pool')[0]!.resolve();
   await wait(400);
   expect($('.panel-line').hidden).toBe(true);
+});
+
+describe('what a blind tester stumbled over', () => {
+  /** An empty place of the scene in an area of the genre, this far from the edge of a song. */
+  const near = (id: string, by: number): [number, number] => {
+    const [x, y] = place(card(id));
+    const r = Number(card(id).querySelector('.box')!.getAttribute('r'));
+    const others = all('.card').filter((c) => c !== (card(id) as unknown)).map((c) => place(c));
+    const spots = Array.from({ length: 32 }, (_, i) => (i * Math.PI) / 16).map((a) => [x + (r + by) * Math.cos(a), y + (r + by) * Math.sin(a)] as [number, number]);
+    return spots.sort((p, q) => Math.min(...others.map(([ox, oy]) => Math.hypot(ox - q[0], oy - q[1]))) - Math.min(...others.map(([ox, oy]) => Math.hypot(ox - p[0], oy - p[1]))))[0]!;
+  };
+
+  it('a missed click on a song, and a click between quick presses, do not choose a genre; its name can still be pressed', async () => {
+    const api = await open();
+    await whole();
+    const song = looks('song').find((id) => KPOP.some((s) => s.id === id) && !HISTORY.includes(id!))!;
+    const empty = spotIn('kpop');
+    const label = place(all('.genre-label').find((n) => n.getAttribute('data-genre') === 'kpop')!);
+    await click(...near(song, 18));
+    expect(chosen()).toEqual(['종합']);
+    await wait(600);
+    api.hold.add('pool');
+    await click(...place(card(song)));
+    await wait(600);
+    // Waiting for the answer, however long it takes.
+    await click(...empty);
+    await wait(2000);
+    await click(...empty);
+    expect(chosen()).toEqual(['종합']);
+    expect(zoomOf().k).toBe(1);
+    await wait(600);
+    await click(label[0], label[1] - 4);
+    expect(chosen()).toEqual(['K-pop']);
+  });
+
+  it('songs beyond the first view bring it to them, together with ME; the view of the person stays', async () => {
+    const node = (id: string, x: number, y: number): SceneNode => ({
+      id, x, y, latest: false, heard: false, role: id === '@me' ? 'me' : 'song', rank: null, taste: false, depth: id === '@me' ? 0 : 1, onPath: false, room: 1,
+      parent: id === '@me' ? null : '@me', dashed: false, origin: id === '@me' ? null : 'taste', weight: 0.5, closeness: 0.5,
+    });
+    const scene = { width: 900, height: 600, nodes: [node('@me', 450, 300), node('near', 500, 250), node('far', 15, 80), node('low', 60, 300), node('right', 890, 590)] };
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const make = async () => {
+      const tree = createTree({
+        song: (id) => ({ id, title: id, artist: '가수' }), name: () => '지원', reason: () => null, onPress: () => {}, onResize: () => {}, isNarrow: () => false,
+      });
+      document.body.replaceChildren(tree.el, tree.controls);
+      tree.update(scene, 'none');
+      await wait(500);
+      return tree;
+    };
+    const seen = (...ids: string[]) => ids.every((id) => {
+      const [x, y] = place(card(id));
+      return x >= 0 && y >= 0 && x <= 900 && y <= 600;
+    });
+    const tree = await make();
+    const first = zoomOf();
+    tree.showSongs(['near']);
+    await wait(1000);
+    expect([zoomOf(), tree.isFitted()]).toEqual([first, false]);
+    expect(seen('far')).toBe(false);
+    tree.showSongs(['far', 'low']);
+    await wait(1000);
+    expect([seen('far', 'low', '@me'), tree.isFitted()]).toEqual([true, true]);
+    expect(zoomOf().k).toBeGreaterThan(1.2);
+    // The other corner of the graph: only the whole of it holds them all.
+    tree.showSongs(['far', 'right']);
+    await wait(1000);
+    expect([seen('far', 'right', '@me'), tree.isFitted()]).toEqual([true, true]);
+    tree.showSongs(['near']);
+    await wait(1000);
+    expect([+zoomOf().k.toFixed(3), tree.isFitted()]).toEqual([+HOME.toFixed(3), false]);
+    canvas().dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -500, clientX: 800, clientY: 500 }));
+    await wait(500);
+    const own = zoomOf();
+    tree.showSongs(['far', 'low']);
+    await wait(1000);
+    expect([zoomOf(), tree.isFitted()]).toEqual([own, false]);
+  });
+
+  it('a choice in the bar keeps the zoom of the person', async () => {
+    await open();
+    canvas().dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -500, clientX: 10, clientY: 10 }));
+    await wait(500);
+    const own = zoomOf();
+    for (const name of ['K-pop', '록', '종합']) {
+      category(name).click();
+      await wait(1500);
+      expect(zoomOf()).toEqual(own);
+    }
+  });
+
+  it('the heading does not promise five songs while there are fewer', async () => {
+    const api = await open();
+    const heading = () => $('.recommendations h2').textContent;
+    api.hold.add('pool');
+    category('재즈').click();
+    await flush();
+    expect(rows().length).toBeLessThan(5);
+    expect(heading()).toBe('재즈 추천');
+    api.open('pool')[0]!.resolve({ ...pool({ history: HISTORY } as never), genre: { id: 'jazz', songs: [], edges: [], relations: [], listenCounts: {}, without: [] } });
+    await wait(500);
+    expect(heading()).toBe(`재즈 추천 ${rows().length}곡`);
+    category('종합').click();
+    expect(heading()).toBe('추천 5곡');
+  });
+
+  it('an undo leaves the page where it is', async () => {
+    await open();
+    $('.rec-remove').click();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    byText(TEXTS.undo).focus();
+    focus.mockClear();
+    byText(TEXTS.undo).click();
+    expect(focus.mock.calls.length).toBeGreaterThan(0);
+    for (const [options] of focus.mock.calls) expect(options).toEqual({ preventScroll: true });
+    focus.mockRestore();
+  });
+
+  it('the legend explains the dashed circles, and the hint names the white songs', async () => {
+    await open();
+    expect($('.legend .key-come').parentElement!.textContent).toContain('새로 추천될 곡');
+    expect($('.rule').textContent).toContain('흰색');
+  });
 });

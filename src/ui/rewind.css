@@ -1,5 +1,5 @@
 /* 취향 되감기 (rewind.ts): in place of the row below the graph, with the same height, so that the graph does not change its size. */
-.rewind { display: flex; flex: none; align-items: center; gap: 12px; min-height: 49px; padding: 4px 16px 4px 20px; background: var(--ink); color: #fff; }
+.rewind { display: flex; flex: none; align-items: center; gap: 12px; min-height: var(--row, 49px); padding: 4px 16px 4px 20px; background: var(--ink); color: #fff; }
 .rewind button { flex: none; min-height: 32px; color: #fff; border-radius: 8px; }
 .rewind button:hover { background: rgb(255 255 255 / 16%); }
 .rewind :focus-visible { outline-color: #8ec1ff; }
@@ -17,7 +17,8 @@
 .rewinding .final-pick-button { opacity: .35; }
 .recommendations[data-frozen] :is(.categories, .rec-tools, .extras) { opacity: .35; }
 .recommendations[data-frozen] :is(.rec-row, .balance, .category) { cursor: default; }
-.recommendations[data-frozen] .rec-row:hover .name { color: inherit; }
+/* The five themselves are what is looked at: only what can be pressed gets pale. */
+.recommendations[data-frozen] .recs .rec-row, .recommendations[data-frozen] .recs .rec-row:hover .name { color: var(--ink); }
 
 /* One line below the heading (panel.ts, say): it takes the gap that is there anyway, so the songs below do not move. */
 .panel-line { margin: -2px 0; color: var(--muted); font-size: 12px; line-height: 16px; }
@@ -27,7 +28,8 @@
 .rewind-button[aria-disabled="true"] { color: var(--muted); opacity: .6; }
 
 @media (max-width: 899px) {
-  .rewind { flex-wrap: wrap; gap: 4px 8px; padding: 8px 16px; }
+  .rewind-long { display: none; }
+  .rewind { min-height: 0; flex-wrap: wrap; gap: 4px 8px; padding: 8px 16px; }
   .rewind-track { flex: 1 1 0; }
   .rewind-close { order: 1; }
   .rewind-words { order: 2; flex: 1 0 100%; }

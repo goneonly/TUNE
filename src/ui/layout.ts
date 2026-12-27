@@ -644,7 +644,7 @@ const FORBIDDEN = 1e5;
 /** Next, it must not be closer to another labelled or large node than to its own. */
 const MISLEADING = 2000;
 /** Height from which a node counts as large, in px. */
-const RIVAL = 14;
+export const RIVAL = 14;
 
 /**
  * Centre of each label, beside its node, clear of other labels, of nodes, and of the edges of `view`,

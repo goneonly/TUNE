@@ -300,6 +300,7 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .legend .key-path { border-top: 2.5px solid #ef6f7e; }
 .legend .key-line { border-top: 1px solid var(--line); }
 .legend .key-dashed { border-top: 1.5px dashed var(--line); }
+.legend .key-come { width: 20px; height: 20px; margin: 0 2px; color: var(--accent-strong); border: 1.5px dashed var(--accent-strong); border-radius: 50%; font-size: 11px; font-weight: 600; line-height: 17px; text-align: center; }
 
 /* ---- Panel ---- */
 

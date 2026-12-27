@@ -1,7 +1,7 @@
 /** Names beside the songs: what they say, how big they are and where they fit. */
 import type { SongBrief } from '../api/types';
 import { setAttrs, svg } from './dom';
-import { placeLabels, type Point, type Size } from './layout';
+import { placeLabels, RIVAL, type Point, type Size } from './layout';
 import type { SceneNode } from './select';
 import { FONT_FAMILY, measureWith, wrapText, type Measure } from './text';
 
@@ -48,8 +48,10 @@ export function drawLabel(el: SVGGElement, label: LabelText, offset: Point): voi
 
 export interface Spot extends Point, Size {
   node: SceneNode;
-  /** Undefined: this song shows no name at the moment. */
+  /** Undefined: this song shows no name at the moment. Where only a shorter one fits, arrangeLabels puts that here. */
   label?: LabelText;
+  /** Shorter forms of the name, longest first, for when the whole one has no room. */
+  shorter?: readonly LabelText[];
 }
 
 /**
@@ -65,8 +67,7 @@ export function arrangeLabels(spots: readonly Spot[], view: Size): Map<string, P
   const importance = ({ node }: Spot) => (node.latest ? 0 : node.rank ?? (node.taste ? 6 : node.onPath ? 7 : node.heard ? 8 : 9));
   const wanted = spots.filter((s) => s.label).sort((a, b) => importance(a) - importance(b));
 
-  for (const major of [true, false]) {
-    const turn = wanted.filter((s) => isMajor(s.node) === major);
+  const place = (turn: readonly Spot[], major: boolean): void => {
     const found = placeLabels(
       turn.map((s) => ({ id: s.node.id, width: s.label!.width, height: s.label!.height })), places, (id) => sizes.get(id)!, view, links);
     for (const spot of turn) {
@@ -81,7 +82,28 @@ export function arrangeLabels(spots: readonly Spot[], view: Size): Map<string, P
       places.set(`label:${spot.node.id}`, at);
       sizes.set(`label:${spot.node.id}`, size);
     }
+  };
+  const majors = wanted.filter((s) => isMajor(s.node));
+  place(majors, true);
+  // A recommendation without a name is worse than one with a cut name. One at a time, around the names that are there.
+  const again = (spot: Spot): void => {
+    const whole = spot.label!;
+    for (const label of [whole, ...(spot.shorter ?? [])]) {
+      if (offsets.has(spot.node.id)) return;
+      if (label !== whole && label.width >= spot.label!.width) continue;
+      spot.label = label;
+      place([spot], true);
+    }
+    if (!offsets.has(spot.node.id)) spot.label = whole;
+  };
+  majors.forEach(again);
+  // The room kept around a small song without a name makes it look like a rival for the name; it is none for a bold one.
+  for (const { node, label, width, height } of spots) {
+    if (node.role === 'song' && !node.latest && !label && height >= RIVAL) sizes.set(node.id, { width: Math.min(width, RIVAL - 0.1), height: RIVAL - 0.1 });
   }
+  majors.forEach(again);
+  for (const { node, width, height } of spots) sizes.set(node.id, { width, height });
+  place(wanted.filter((s) => !isMajor(s.node)), false);
   return offsets;
 }
 

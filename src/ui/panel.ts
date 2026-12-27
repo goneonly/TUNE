@@ -364,11 +364,12 @@ export function createPanel(options: PanelOptions) {
 
   // ---- My taste -----------------------------------------------------------
 
+  const backFromMe = button('back', '추천 5곡', options.onBack);
   const meTitle = h('h2', { tabindex: -1 });
   const meWeight = h('div');
   const meBody = h('div');
   const mePage = h('section', { class: 'page me' },
-    button('back', '추천 5곡', options.onBack), meTitle, meWeight, button('secondary', '취향 다시 고르기', options.onRetake), meBody);
+    backFromMe, meTitle, meWeight, button('secondary', '취향 다시 고르기', options.onRetake), meBody);
 
   function fillMe({ profile, history, results: { new: { tasteWeight, tasteSongs } } }: PanelView): void {
     meTitle.textContent = `${profile.name}의 취향`;
@@ -408,17 +409,28 @@ export function createPanel(options: PanelOptions) {
 
   let shownPage: Page | null = null;
 
+  /** What the list is called: with the real number of songs, and without one while there are too few and more are looked for. */
+  let named = { category: null as string | null, count: 5, compare: false };
+  let isBusy = false;
+  function writeNames(): void {
+    const { category, count, compare } = named;
+    const name = [category, '추천', count < 5 && (isBusy || !count) ? null : `${count}곡`].filter(Boolean).join(' ');
+    listTitle.textContent = compare ? '공식 비교' : name;
+    backToList.textContent = compare ? '공식 비교' : name;
+    backFromMe.textContent = name;
+  }
+
   function update(view: PanelView): void {
     const { page, compare, formula, results, history } = view;
     const category = view.category ?? null;
-    const listName = category ? `${category} 추천 5곡` : '추천 5곡';
     const result = results[formula] ?? results.new;
     const recs = result.recommendations;
     listPage.hidden = page !== 'list';
     songPage.hidden = page !== 'song';
     mePage.hidden = page !== 'me';
 
-    listTitle.textContent = compare ? '공식 비교' : listName;
+    named = { category, count: recs.length, compare };
+    writeNames();
     closeCompare.hidden = comparison.hidden = !compare;
     list.hidden = balanceButton.hidden = compare;
     if (options.categories) options.categories.hidden = compare;
@@ -452,7 +464,6 @@ export function createPanel(options: PanelOptions) {
     const rec = recs.find((r) => r.id === view.selected);
     if (page === 'song' && rec) {
       const { title, artist } = song(rec.id);
-      backToList.textContent = compare ? '공식 비교' : listName;
       songRank.textContent = formula === 'new' ? `${category ? `${category} ` : ''}추천 ${rec.rank}위` : `옛 공식 ${rec.rank}위`;
       songTitle.textContent = title;
       songArtist.textContent = artist;
@@ -490,6 +501,8 @@ export function createPanel(options: PanelOptions) {
       // Only the songs are busy for a screen reader: the categories above them can be used meanwhile.
       for (const songs of [list, comparison]) setAttrs(songs, { 'aria-busy': on ? 'true' : null });
       setAttrs(listPage, { 'data-busy': on });
+      isBusy = on;
+      writeNames();
     },
     /** On a phone the message above the graph is off the screen after a choice of the category: the same words below the heading. */
     looking(text: string | null): void {

@@ -3,9 +3,9 @@ import { easeCubicInOut, select, timer, zoom, zoomIdentity, type Timer, type Zoo
 import type { SongBrief } from '../api/types';
 import { ME } from '../core/types';
 import { h, setAttrs, svg } from './dom';
-import { arrangeLabels, drawLabel, isMajor, labelText, type LabelText } from './labels';
+import { arrangeLabels, drawLabel, isMajor, labelText, type LabelText, type Spot as LabelSpot } from './labels';
 import { HOVER_HOLD, HOVER_MS, hoverScale } from './hover';
-import { boxOf, LENS_NAMES, LENS_RADIUS, lensPoint, pickNames, type Box, type NameCandidate } from './lens';
+import { boxOf, LENS_NAMES, LENS_RADIUS, lensFor, lensPoint, pickNames, type Box, type NameCandidate } from './lens';
 import type { Point, Size } from './layout';
 import { drawnSize, neighbour, outlineOf, pathTo, type Direction, type Role, type Scene, type SceneNode } from './select';
 import { fitName } from './text';
@@ -15,7 +15,7 @@ import { createGroupLayer } from './groups';
 import { createFocusLinks } from './focus-links';
 import { createFlow, type Spot } from './flow';
 import { createRipple } from './ripple';
-import { AREA_MS, fitView, sameView } from './area-press';
+import { AREA_CLEAR, AREA_MS, AREA_QUIET_MS, fitPlaces, fitView, sameView } from './area-press';
 import { createEffectPreview, type Effect } from './preview-effect';
 
 /** What a song looks like right now. During an animation this can lag behind the calculated result. */
@@ -122,6 +122,16 @@ const LENS_FADE_MS = 120;
 const SETTLE_SPEED = 0.1;
 const SETTLE_RADIUS = 48;
 const FLICK_SPEED = 1;
+/** A mouse that has not moved for this long has stopped. */
+export const REST_MS = 50;
+/** After this long the view follows it: later, so that a mouse that only stutters on its way to a song finds the song where it was seen. */
+export const FOLLOW_AFTER_MS = 150;
+/** After a stop shorter than this the movement goes on. */
+const STUTTER_MS = 80;
+/** A movement no longer than this is a straight reach for something that was seen when it began, without a second look on the way. */
+const REACH_MS = 500;
+/** How fast the lens slides onto that song (time constant, ms). */
+const SETTLE_TAU_MS = 20;
 /** While the view glides, the names are arranged again this often at most. */
 const REARRANGE_MS = 120;
 const ZOOM_STEP = 1.6;
@@ -190,9 +200,9 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   /**
    * What the person last asked for, for the next listen: following at `followK`, or a ratio of their own. `follow` and `goal` can
    * differ from it for a while: bringing a song into view, or a click with an unsteady hand, stops the view without being a wish.
-   * `at`: the view that a genre area fills; it belongs to the scene it was made for.
+   * `at`: the view that a genre area fills, or that shows the five (`fitted`: the app chose it, not the person); it belongs to the scene it was made for.
    */
-  let wish: { follow: boolean; k: number; at?: ZoomTransform; area?: { genre: GenreId; ids: readonly string[] } } = { follow: true, k: HOME_ZOOM };
+  let wish: { follow: boolean; k: number; at?: ZoomTransform; area?: { genre: GenreId; ids: readonly string[] }; fitted?: boolean } = { follow: true, k: HOME_ZOOM };
   /** The mouse (not a finger or a pen) is the pointer; only then the view follows and the lens works. */
   let mouse = false;
   /** The lens: where it is on the canvas, and how strong (0..1, fades in and out). */
@@ -206,6 +216,16 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   /** The last mouse move, for its speed. */
   let lastMove: { x: number; y: number; time: number } | null = null;
   let strength = 0;
+  /** Where the lens is sliding to after a reach; null when it is where it should be. */
+  let lensGoal: { x: number; y: number } | null = null;
+  /** The mouse stands still. */
+  let resting = true;
+  let restTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The view waits until the mouse has rested for a while. */
+  let waiting = false;
+  let followTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The movement of the mouse that is under way: when it began and where the songs were seen then. */
+  let reach: { began: number; seen: { card: Card; x: number; y: number; half: number }[] } | null = null;
   /** The keyboard moved the focus: the lens waits until the mouse moves again. */
   let keyboardOff = false;
   /** A button is down and the pointer has moved: a drag. */
@@ -383,6 +403,8 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     flow.follow();
     effect.follow();
     ripple.follow();
+    // The names of the lens lie beside songs that have just moved.
+    showNames();
   }
 
   /** A song that grows keeps its ring 4 px away and its lines as thin as they are: only the song itself gets larger. */
@@ -397,7 +419,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   function arrange(now: boolean): void {
     const grownNow = growth(view.k);
     const maxWidth = isNarrow() ? 104 : 168;
-    const spots = [];
+    const spots: LabelSpot[] = [];
     for (const card of cards.values()) {
       card.offset = null;
       if (card.leaving) continue;
@@ -409,11 +431,13 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
       card.label.text = label ?? null;
       const { width, height } = drawnSize(node, node.role, scene);
       const clear = CLEAR[node.role] * grownNow;
-      spots.push({ node, x, y, width: width * grownNow + clear, height: height * grownNow + clear, label });
+      spots.push({ node, x, y, width: width * grownNow + clear, height: height * grownNow + clear, label, shorter: isMajor(node) ? [labelText(node, song(node.id), 104), labelText(node, song(node.id), 72)] : undefined });
     }
+    const labels = new Map(spots.map((s) => [s.node.id, s]));
     for (const [id, offset] of arrangeLabels(spots, scene)) {
       const card = cards.get(id)!;
       card.offset = offset;
+      card.label.text = labels.get(id)!.label!;
       drawLabel(card.label.el, card.label.text!, offset);
       card.label.el.setAttribute('data-role', card.node.role);
     }
@@ -427,6 +451,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     const unfolds = mode === 'listen' || mode === 'grow';
     const hadFocus = frame.contains(document.activeElement);
     stopClock();
+    forgetReach();
     links.clear();
     flow.stop();
     effect.clear();
@@ -631,6 +656,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
       }
       moved = true;
       zooming = true;
+      forgetReach();
       effect.clear();
       relate();
       if (!clock) grown = growth(view.k);
@@ -699,7 +725,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     follow = wish.follow;
     goal = wish.k;
     // From an area only the ratio stays: its place belongs to the scene before.
-    wish = { follow, k: goal };
+    wish = { follow, k: goal, fitted: wish.fitted };
     changeView(follow ? followTarget() : latestView(goal));
   }
 
@@ -760,6 +786,31 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     wish = { follow, k, at: zoomIdentity.translate(x, y).scale(k), area: { genre: group.genre, ids: group.ids } };
     flyTo(wish.at!);
   }
+  /**
+   * Moves the app's own view, never the person's, so that these songs and ME are in it: where they are in the first view that one stays,
+   * otherwise the graph is drawn as large as it can be with all of them.
+   */
+  function showSongs(ids: readonly string[]): void {
+    if (!(wish.fitted || (wish.follow && wish.k === HOME_ZOOM))) return;
+    const places = scene.nodes.filter((n) => n.id === ME || ids.includes(n.id));
+    if (places.length < 2) return;
+    const home = homeView(HOME_ZOOM);
+    const sees = (n: SceneNode) => {
+      const [x, y] = home.apply([n.x, n.y]);
+      return x >= AREA_CLEAR && y >= AREA_CLEAR && x <= scene.width - AREA_CLEAR && y <= scene.height - AREA_CLEAR;
+    };
+    if (places.every(sees)) {
+      if (wish.fitted) goHome();
+      return;
+    }
+    const { x, y, k } = fitPlaces(places, scene, HOME_ZOOM);
+    const at = zoomIdentity.translate(x, y).scale(k);
+    if (wish.at && sameView(at, wish.at, 8, 0.03)) return;
+    follow = false;
+    goal = k;
+    wish = { follow, k, at, fitted: true };
+    flyTo(at);
+  }
   const zoomIn = zoomButton('+', '확대', () => { follow = false; zoomTo(goal * ZOOM_STEP); });
   const zoomOut = zoomButton('−', '축소', () => { follow = false; zoomTo(goal / ZOOM_STEP < 1.05 ? 1 : goal / ZOOM_STEP); });
   // The whole graph; the view goes on following the mouse from there, which at this zoom has nothing left to show.
@@ -784,6 +835,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     pointer = null;
     settled = false;
     lastMove = null;
+    forgetReach();
     setHovered(null);
     surface.interrupt();
     showZoom();
@@ -923,6 +975,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     const area = canvas.getBoundingClientRect();
     let best: Card | null = null;
     let distance = REACH;
+    let nearest = Infinity;
     const large = grownCard();
     for (const card of cards.values()) {
       if (!live(card)) continue; // Not visible yet, or on its way out.
@@ -931,16 +984,22 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
       const dx = Math.max(0, Math.abs(clientX - area.left - card.sx) - width / 2);
       const dy = Math.max(0, Math.abs(clientY - area.top - card.sy) - height / 2);
       const d = Math.hypot(dx, dy) - (card === large ? HOVER_HOLD : 0);
-      if (d < distance || (d === distance && !best)) [best, distance] = [card, d];
+      // Where songs overlap, the one whose middle is nearer.
+      const middle = Math.hypot(clientX - area.left - card.sx, clientY - area.top - card.sy);
+      if (d < distance || (d === distance && (!best || middle < nearest))) [best, distance, nearest] = [card, d, middle];
     }
     if (best && distance <= TOUCHING) return best;
     // The grown song is seen here, also where a name lies on it: what is seen is what is pressed.
     // The name of a genre area can be pressed as well, although songs are near everywhere.
-    if (!target.closest('.label') && nameAt(clientX, clientY)) return null;
+    // Between quick presses the songs come first: a miss by a few px still counts for the song.
+    if (!target.closest('.label') && !(best && pressing()) && nameAt(clientX, clientY)) return null;
     if (best && best === large && Math.hypot(clientX - area.left - best.sx, clientY - area.top - best.sy) <= (restWidth(best) * scaleOf(best)) / 2) return best;
     return (target.closest('.label') && cardOf(target)) || best;
   }
   /** The genre area whose name, or whose empty ground, is at a place on the screen; null while it cannot be pressed. */
+  /** Songs are being pressed one after the other: an empty place that is hit meanwhile was meant for a song. */
+  let lastPress = -Infinity;
+  const pressing = () => pendingIds.size > 0 || performance.now() - lastPress < AREA_QUIET_MS;
   const nameAt = (clientX: number, clientY: number): GenreGroup | null => {
     if (!onArea || locked || clock) return null;
     const area = canvas.getBoundingClientRect();
@@ -949,8 +1008,17 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   const areaAt = (clientX: number, clientY: number): GenreGroup | null => {
     if (!onArea || locked || clock) return null;
     const area = canvas.getBoundingClientRect();
-    const [x, y] = view.invert([clientX - area.left, clientY - area.top]);
-    return nameAt(clientX, clientY) ?? groups.at({ x, y });
+    const name = nameAt(clientX, clientY);
+    if (name || pressing()) return name;
+    // Clear of the songs as they are drawn, and as they would be without the lens, which pushes them away from the pointer.
+    const [sx, sy] = [clientX - area.left, clientY - area.top];
+    for (const card of cards.values()) {
+      if (!live(card)) continue;
+      const far = Math.min(Math.hypot(card.sx - sx, card.sy - sy) - sizeOf(card).width / 2, Math.hypot(view.applyX(card.x) - sx, view.applyY(card.y) - sy) - restWidth(card) / 2);
+      if (far < AREA_CLEAR) return null;
+    }
+    const [x, y] = view.invert([sx, sy]);
+    return groups.at({ x, y });
   };
   /** The area under the mouse shows that it can be pressed. */
   function markArea(): void {
@@ -1031,6 +1099,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
 
   function press(card: Card, look: Look): void {
     if (locked) return;
+    lastPress = performance.now();
     effect.clear();
     hideTooltip();
     onPress(card.node.id, look);
@@ -1061,6 +1130,14 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     const area = canvas.getBoundingClientRect();
     const at = { x: e.clientX - area.left, y: e.clientY - area.top };
     const now = performance.now();
+    if (!reach || (resting && now - (lastMove?.time ?? -Infinity) > STUTTER_MS)) reach = { began: now, seen: [...cards.values()].filter(live).map((card) => ({ card, x: card.sx, y: card.sy, half: sizeOf(card).width / 2 })) };
+    resting = false;
+    lensGoal = null;
+    clearTimeout(restTimer);
+    restTimer = setTimeout(rest, REST_MS);
+    waiting = true;
+    clearTimeout(followTimer);
+    followTimer = setTimeout(goOn, FOLLOW_AFTER_MS);
     const speed = lastMove ? Math.hypot(e.clientX - lastMove.x, e.clientY - lastMove.y) / Math.max(1, now - lastMove.time) : Infinity;
     lastMove = { x: e.clientX, y: e.clientY, time: now };
     // A quick flick overshoots small songs; once the mouse slows down near the target, the lens stops moving under it.
@@ -1075,10 +1152,53 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     lensAt = at;
     wake();
   });
+  /** What was seen at the start of the movement does not count any more: the songs or the view have changed. */
+  function forgetReach(): void {
+    clearTimeout(restTimer);
+    reach = null;
+    lensGoal = null;
+    resting = true;
+    goOn();
+  }
+  function goOn(): void {
+    clearTimeout(followTimer);
+    waiting = false;
+    wake();
+  }
+
+  /**
+   * The mouse has stopped. When it went straight to a place where a song was seen, the lens slides so that this song is drawn there
+   * again: the lens came along with the mouse and has pushed it away meanwhile. A song the mouse was led to by a second look wins.
+   */
+  function rest(): void {
+    resting = true;
+    const from = reach;
+    wake();
+    if (!from || !pointer || !mouse || keyboardOff || down || dragging || clock || isWhole()) return;
+    const area = canvas.getBoundingClientRect();
+    const [x, y] = [pointer.x - area.left, pointer.y - area.top];
+    let best: (typeof from.seen)[number] | null = null;
+    let least = REACH;
+    for (const one of from.seen) {
+      const d = Math.hypot(x - one.x, y - one.y) - one.half;
+      if (d < least && live(one.card)) [best, least] = [one, d];
+    }
+    const meant = best && (!hovered || performance.now() - from.began <= REACH_MS) ? best : null;
+    if (!meant && !hovered) return;
+    if (meant && Math.hypot(meant.card.sx - meant.x, meant.card.sy - meant.y) > 1) {
+      const [bx, by] = view.apply([meant.card.x, meant.card.y]);
+      lensGoal = lensFor({ x: bx, y: by }, meant);
+    }
+    // The mouse is on its song: neither the lens nor the view moves on under it.
+    held = true;
+    settled = true;
+  }
+
   canvas.addEventListener('pointerleave', () => {
     pointer = null;
     settled = false;
     lastMove = null;
+    forgetReach();
     setHovered(null);
     wake();
   });
@@ -1109,8 +1229,17 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     }
     // The pointer may have moved since the last frame.
     if (wantLens) redraw = true;
+    if (lensGoal && lensAt) {
+      const a = still ? 1 : 1 - Math.exp(-dt / SETTLE_TAU_MS);
+      const [dx, dy] = [lensGoal.x - lensAt.x, lensGoal.y - lensAt.y];
+      const near = Math.abs(dx) + Math.abs(dy) < 0.3;
+      lensAt = near ? lensGoal : { x: lensAt.x + dx * a, y: lensAt.y + dy * a };
+      if (near) lensGoal = null;
+      busy ||= !near;
+    }
 
-    if (follow && !hold) {
+    // Under a moving mouse the view stands still, or a song would slide away from the hand that reaches for it. A ratio still comes.
+    if (follow && !hold && (!waiting || view.k !== followK)) {
       const target = followTarget();
       const a = still ? 1 : 1 - Math.exp(-dt / FOLLOW_TAU_MS);
       const [dx, dy, dk] = [target.x - view.x, target.y - view.y, target.k - view.k];
@@ -1142,8 +1271,10 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     if (redraw || panned) {
       place();
       if (!clock) {
+        const before = hovered;
         hoverNow();
-        showNames();
+        // The song under the mouse has its tooltip instead of a name.
+        if (hovered !== before) showNames();
       }
     } else if (!strength && lensNames.length) showNames();
 
@@ -1312,9 +1443,13 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     const full = card === grownCard() ? restWidth(card) * hoverScale(restWidth(card)) : 0;
     const gap = Math.max(sizeOf(card).height, full) / 2 + 10;
     const x = Math.min(Math.max(card.sx, half + 4), frame.clientWidth - half - 4);
-    const fitsAbove = y - gap - tooltip.offsetHeight >= 0;
+    const { offsetHeight: height } = tooltip;
+    // The songs that would come are often neighbours: the side that hides fewer of their circles.
+    const hides = (top: number) => effect.hidden({ left: x - half, right: x + half, top, bottom: top + height });
+    const fitsBelow = y + gap + height <= frame.clientHeight;
+    const above = y - gap - height >= 0 && !(fitsBelow && hides(y + gap) < hides(y - gap - height));
     tooltip.style.left = `${x}px`;
-    tooltip.style.top = `${fitsAbove ? y - gap - tooltip.offsetHeight : y + gap}px`;
+    tooltip.style.top = `${above ? y - gap - tooltip.offsetHeight : y + gap}px`;
   }
 
   function hideTooltip(): void {
@@ -1382,6 +1517,9 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     },
     /** The genre whose area fills the view; null since the person moved the view. */
     area: (): GenreId | null => wish.area?.genre ?? null,
+    showSongs,
+    /** The view was moved by showSongs, and the person has not moved it since. */
+    isFitted: (): boolean => wish.fitted === true,
     /** After a new scene that kept the view: while an area fills the view it goes on doing so. */
     refitArea(): void {
       const group = wish.area && groups.of(wish.area.genre, wish.area.ids);

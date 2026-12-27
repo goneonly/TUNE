@@ -42,6 +42,8 @@ const STACKED_AREA = 240_000;
 const NARROW = '(max-width: 899px)';
 /** How long my circle takes from the sign-up screen into the middle of the graph. */
 const FLIGHT_MS = 450;
+/** A page that is still here this long after it seemed to be left was not left. */
+const LEAVING_MS = 3000;
 /**
  * After the last press the app waits this long before it asks for a new pool, so that several songs pressed in a row
  * become one request and the graph does not move under the hand.
@@ -282,8 +284,11 @@ export function startApp(root: HTMLElement, api: Api): void {
   let playBar: PlayBar | null = null;
   /** The song whose start was last announced, so that the ticks of the same preview are not announced again. */
   let announcedPreview: string | null = null;
-  /** Songs whose covers the browser had when the rewind began. It asks for no others: it sends nothing, not even to this computer's server. */
-  let covered = new Set<string>();
+  /**
+   * The covers that were on the screen when the rewind began. It asks for no others: it sends nothing, not even to this computer's server.
+   * The pictures themselves are kept, because a browser that has let go of one asks for it again.
+   */
+  let covered = new Map<string, HTMLImageElement>();
   const panel = createPanel({
     song: (id) => (rewind.on && !covered.has(id) ? { ...song(id), cover: false } : song(id)), genre: genreOf, categories: bar.el,
     onSelect(id, from) {
@@ -410,7 +415,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   });
   /** The row below the graph; the rewind stands in its place. */
   const belowTree = h('div', { class: 'below-tree' },
-    h('p', { class: 'rule' }, '회색 노래를 누르면 들은 곡으로 기록하고, 빨간 노래를 누르면 추천된 까닭을 보여줘요.'),
+    h('p', { class: 'rule' }, '회색·흰색 노래는 누르면 들은 곡으로 기록하고, 빨간 노래는 추천된 까닭을 보여줘요.'),
     legend, groupToggle, rewind.button, tree.controls);
   const treeArea = h('section', { class: 'tree-area', 'aria-label': '추천 그래프' }, tree.el, belowTree, rewind.el);
   const app = h('div', { class: 'app', hidden: true },
@@ -465,11 +470,30 @@ export function startApp(root: HTMLElement, api: Api): void {
       }, mine.signal);
       return number === run ? { kind: 'ok', pool } : { kind: 'stale' };
     } catch (error) {
-      return number !== run || isAbort(error) ? { kind: 'stale' } : { kind: 'failed', error: toApiError(error) };
+      return number !== run || isAbort(error) || leaving ? { kind: 'stale' } : { kind: 'failed', error: toApiError(error) };
     } finally {
       if (request === mine) request = null;
     }
   }
+
+  /**
+   * The page is being left or reloaded: the browser breaks off the open request, and that looks like a failed one.
+   * It must not take the pressed songs back, they are saved. If the page stays after all, it asks again.
+   */
+  let leaving: ReturnType<typeof setTimeout> | null = null;
+  function stays(): void {
+    if (!leaving) return;
+    clearTimeout(leaving);
+    leaving = null;
+    if (owed && !request) void refresh('zoom');
+  }
+  for (const type of ['beforeunload', 'pagehide']) {
+    window.addEventListener(type, () => {
+      if (leaving) clearTimeout(leaving);
+      leaving = setTimeout(stays, LEAVING_MS);
+    });
+  }
+  window.addEventListener('pageshow', stays);
 
   const datasetOf = (pool: PoolResponse) => ({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations });
 
@@ -630,9 +654,17 @@ export function startApp(root: HTMLElement, api: Api): void {
     problem.close();
     recalculate();
     render('adjust', true);
-    if (moves && !(next && tree.showArea(next, area ?? []))) tree.goHome();
+    if (moves && !(next && tree.showArea(next, area ?? []))) {
+      tree.goHome();
+      showFive();
+    } else if (next === null && tree.isFitted()) tree.goHome();
     announce(`${CATEGORY_TEXTS.shown(next && genreLabel(next))} ${summary()}`);
     askGenre();
+  }
+
+  /** The songs of a genre can all lie beyond the first view: it moves to where they are. A view that the person chose stays. */
+  function showFive(): void {
+    if (category && results && !rewind.on) tree.showSongs(results.new.recommendations.map((r) => r.id));
   }
 
   /** 장르 영역 누르기 (area-press.ts): the area fills the view and its genre is chosen; pressed again, back to 종합 and the first view. */
@@ -656,10 +688,13 @@ export function startApp(root: HTMLElement, api: Api): void {
     const from = engine();
     if (!profile || !results || !from || !listens.length) return;
     const other = compare || formula !== 'new';
-    covered = new Set([...panel.el.querySelectorAll<HTMLElement>('.recommendations > .recs .rec-row')]
-      .filter((row) => (row.querySelector<HTMLImageElement>('.cover-art')?.naturalWidth ?? 0) > 0).map((row) => row.dataset.id!));
+    covered = new Map();
+    for (const row of panel.el.querySelectorAll<HTMLElement>('.recommendations > .recs .rec-row')) {
+      const img = row.querySelector<HTMLImageElement>('.cover-art');
+      if (img && img.naturalWidth > 0) covered.set(row.dataset.id!, img);
+    }
     resetView();
-    rewind.open(listens.length, new Set(listens.filter((id) => !from.songs.has(id))).size);
+    rewind.open(listens.length, new Set(listens.filter((id) => !from.songs.has(id))).size, belowTree.offsetHeight);
     showRewind(true);
     if (other) recalculate();
     render(other ? 'adjust' : null, 'zoom');
@@ -1163,6 +1198,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     tree.update(lastScene, motion, keepView);
     showGroups();
     if (keepView === true) tree.refitArea();
+    showFive();
   }
 
   /** The genre areas behind the songs of the drawn scene (groups.ts); none when switched off. */
@@ -1262,11 +1298,12 @@ export function startApp(root: HTMLElement, api: Api): void {
   function hideNotice(): void {
     if (undo) clearTimeout(undo.timer);
     undo = null;
-    if (notice.close() && !app.hidden) menu.toggle.focus();
+    // On a phone the menu is at the top of the page: the page stays where the person is.
+    if (notice.close() && !app.hidden) menu.toggle.focus({ preventScroll: true });
   }
 
   function hideProblem(): void {
-    if (problem.close() && !app.hidden) menu.toggle.focus();
+    if (problem.close() && !app.hidden) menu.toggle.focus({ preventScroll: true });
   }
 
   function persist(): void {
@@ -1351,7 +1388,8 @@ function createLegend(): HTMLElement {
       ['key-latest', '방금 들은 곡'], ['key-heard', '전에 들은 곡'], ['key-song', '아직 듣지 않은 곡. 취향에 가까운 곡일수록 크고 가까이 있어요'],
       ['key-listen', '나와 들은 곡 사이. 최근에 들을수록 굵어요'], ['key-path', '추천 곡까지 가장 강한 연결'], ['key-line', '그 밖의 연결'],
       ['key-dashed', '함께 들은 데이터가 없어 곡 정보나 가수 관계로 연결'],
-    ] as const).map(([key, text]) => h('li', {}, h('i', { class: key }, key === 'key-rec' ? '1' : ''), h('span', {}, text)))),
+      ['key-come', '노래에 마우스를 잠시 두면: 그 노래를 들었을 때 새로 추천될 곡과 순위 (예상)'],
+    ] as const).map(([key, text]) => h('li', {}, h('i', { class: key }, key === 'key-rec' || key === 'key-come' ? '1' : ''), h('span', {}, text)))),
     createGroupLegend(),
     h('p', { class: 'note' }, '확대: 휠이나 두 손가락, +와 − 버튼. 확대하면 노래 제목이 나와요.'),
     h('p', { class: 'note' }, '키보드: Tab으로 그래프에 들어가 방향키로 움직이고 Enter로 눌러요.'));
