@@ -1,0 +1,13 @@
+/* The small graph on the first sign-up screen (hero.ts). */
+.hero { display: block; flex: none; max-width: 100%; height: auto; margin: 0 auto 16px; user-select: none; -webkit-user-select: none; }
+.hero-line { stroke: var(--line); stroke-width: 1.5; transition: stroke .2s, stroke-width .2s; }
+.hero-line[data-hot] { stroke: var(--ink); stroke-width: 2.5; }
+.hero-line[data-red][data-hot] { stroke: var(--accent-strong); }
+.hero-dot { fill: var(--song); }
+.hero-dot[data-red], .hero-pulse { fill: var(--accent-strong); }
+.hero-me { fill: var(--ink); }
+.hero text { fill: #fff; font-weight: 600; text-anchor: middle; }
+.hero-pulse, .hero text { pointer-events: none; }
+/* Only the nodes keep the finger; everywhere else it scrolls the page. */
+.hero-hit { fill: transparent; cursor: grab; touch-action: none; }
+.hero[data-dragging] .hero-hit { cursor: grabbing; }

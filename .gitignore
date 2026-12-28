@@ -2,3 +2,9 @@ node_modules/
 dist/
 .cache/
 .data/
+ml/data/
+ml/runs/
+ml/.venv/
+__pycache__/
+.DS_Store
+.env*

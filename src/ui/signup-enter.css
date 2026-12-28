@@ -1,0 +1,24 @@
+/* The opening of the sign-up and the change between its questions (signup.ts takes the marks away again).
+   Only opacity and transform, and every animation ends in the normal style: nothing can stay invisible. */
+
+@keyframes signup-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes signup-fade { from { opacity: 0; } }
+@keyframes signup-from-next { from { opacity: 0; transform: translateX(10px); } }
+@keyframes signup-from-back { from { opacity: 0; transform: translateX(-10px); } }
+
+.signup.entering h1 { animation: signup-rise .5s .15s cubic-bezier(.2, 0, 0, 1) backwards; }
+.signup.entering .signup-note,
+.signup.entering .field { animation: signup-rise .45s .35s cubic-bezier(.2, 0, 0, 1) backwards; }
+.signup.entering .field + .field { animation-delay: .47s; }
+.signup.entering .privacy { animation: signup-rise .45s .59s cubic-bezier(.2, 0, 0, 1) backwards; }
+/* These stay in place, so that a press never misses them. */
+.signup.entering .progress,
+.signup.entering .signup-bottom .primary { animation: signup-fade .45s .75s ease-out backwards; }
+
+/* The sides of the page are wider than this way, so nothing scrolls sideways. */
+.signup-column[data-from="next"] { animation: signup-from-next .22s ease-out; }
+.signup-column[data-from="back"] { animation: signup-from-back .22s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .signup.entering *, .signup-column[data-from] { animation: none; }
+}

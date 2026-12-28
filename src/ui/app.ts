@@ -923,8 +923,7 @@ export function startApp(root: HTMLElement, api: Api): void {
         committed = true;
         profile = next;
         persist();
-        const start = from === null ? view.circle().getBoundingClientRect() : null;
-        void finishSignup(view, from === null, start);
+        void finishSignup(view, from === null);
       },
       onEdit() {
         signupRun++;
@@ -959,24 +958,26 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
 
   /** After the last question: waits for the first pool (and for the songs of the chosen artists), then shows the graph. */
-  async function finishSignup(view: ReturnType<typeof createSignup>, isNew: boolean, start: DOMRect | null): Promise<void> {
+  async function finishSignup(view: ReturnType<typeof createSignup>, isNew: boolean): Promise<void> {
     const number = ++signupRun;
     const began = Date.now();
-    opening = () => void finishSignup(view, isNew, start);
+    opening = () => void finishSignup(view, isNew);
     view.wait();
     for (;;) {
       // While songs of the chosen artists are missing the server is asked again and again.
       const out = await requestPool((kept) => !kept.pool.pendingArtists.length);
       if (out.kind === 'stale' || number !== signupRun) return;
-      if (out.kind === 'failed') return view.fail(out.error.message, () => void finishSignup(view, isNew, start));
+      if (out.kind === 'failed') return view.fail(out.error.message, () => void finishSignup(view, isNew));
       if (out.pool.pendingArtists.length && Date.now() - began < ARTISTS_WAIT_MS) {
         await new Promise((resolve) => setTimeout(resolve, ARTISTS_POLL_MS));
         if (number !== signupRun) return;
         continue;
       }
-      if (!install(out.pool, out.kept)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew, start));
+      if (!install(out.pool, out.kept)) return view.fail(TEXTS.badAnswer, () => void finishSignup(view, isNew));
       const lost = out.pool.pendingArtists.map((id) => profile?.artistNames[id]).filter((name): name is string => !!name);
       const { kept, gone } = settle((id) => out.pool.missing.includes(id));
+      // Where the circle stands now: the waiting screen has it lower than the last question.
+      const start = isNew ? view.circle().getBoundingClientRect() : null;
       closeSignup();
       // An earlier failure is over: this pool is the new one.
       problem.close();
