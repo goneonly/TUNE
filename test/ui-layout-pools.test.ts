@@ -166,11 +166,13 @@ describe('layout of the recorded pools', () => {
   });
 
   it('is fast enough', () => {
+    // The computers of GitHub are slower and shared: there only a much slower layout is a failure.
+    const slack = process.env.CI ? 5 : 1;
     const big = rows.filter((r) => r.songs >= 120);
     expect(big.length).toBeGreaterThan(0);
     big.sort((a, b) => a.ms - b.ms);
-    expect(big[Math.floor(big.length / 2)]!.ms).toBeLessThan(150);
-    expect(big.at(-1)!.ms).toBeLessThan(1500);
+    expect(big[Math.floor(big.length / 2)]!.ms).toBeLessThan(150 * slack);
+    expect(big.at(-1)!.ms).toBeLessThan(1500 * slack);
   });
 
   afterAll(() => {

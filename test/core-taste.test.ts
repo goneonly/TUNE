@@ -268,6 +268,6 @@ describe('taste and listens together', () => {
     for (let i = 0; i < 20; i++) run();
     const start = performance.now();
     for (let i = 0; i < 10; i++) run();
-    expect((performance.now() - start) / 10).toBeLessThan(50); // about 3 ms; generous for busy machines
+    expect((performance.now() - start) / 10).toBeLessThan(50 * (process.env.CI ? 5 : 1)); // about 3 ms; generous for busy machines
   });
 });

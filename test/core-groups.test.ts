@@ -62,7 +62,7 @@ describe('genreGroups', () => {
       times.push(performance.now() - t);
     }
     times.sort((a, b) => a - b);
-    expect(times[5]!).toBeLessThan(20);
+    expect(times[5]!).toBeLessThan(20 * (process.env.CI ? 5 : 1)); // the computers of GitHub are slower
   });
 });
 

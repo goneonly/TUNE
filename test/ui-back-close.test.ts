@@ -7,7 +7,8 @@ import { createFinalPick } from '../src/ui/carousel';
 const songs = [1, 2, 3, 4, 5].map((n): Song => ({
   id: `song-${n}`, title: `노래 ${n}`, artist: '가수', region: 'KR', releaseDate: null, tagOnly: false, tags: [], artists: [{ id: 'a', name: '가수' }], cover: true,
 }));
-const later = () => new Promise((resolve) => setTimeout(resolve, 40));
+/** Several short waits one after another: a busy computer that is late with one timer is not late with the steps of the history alone. */
+const later = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 5)); };
 const ours = () => (history.state as { view?: string } | null)?.view === 'final-pick';
 const setup = () => {
   document.body.innerHTML = '';
