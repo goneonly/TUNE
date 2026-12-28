@@ -26,13 +26,13 @@ describe('where the server runs', () => {
     expect(readSite({ PUBLIC_HOST: 'a.example', RAILWAY_PROJECT_ID: 'x' }, true)).toMatchObject({ open: false, listen: '127.0.0.1' });
   });
 
-  it('opens for its names only, uses the volume and plays no previews by default', () => {
+  it('opens for its names only, uses the volume, and can go without previews', () => {
     const site = readSite({ PUBLIC_HOST: 'Tune.example, www.tune.example,http://bad', RAILWAY_PUBLIC_DOMAIN: 'x.up.railway.app', RAILWAY_VOLUME_MOUNT_PATH: '/data' }, false);
-    expect(site).toMatchObject({ open: true, listen: '0.0.0.0', dataDir: '/data', previews: false });
+    expect(site).toMatchObject({ open: true, listen: '0.0.0.0', dataDir: '/data', previews: true });
     expect([...site.hosts]).toEqual(['tune.example', 'www.tune.example', 'x.up.railway.app']);
     for (const host of ['tune.example', 'TUNE.example:443', 'x.up.railway.app']) expect(hostAllowed(host, site)).toBe(true);
     for (const host of ['localhost', '127.0.0.1:80', 'evil.example', 'x.tune.example', '', undefined]) expect(hostAllowed(host, site)).toBe(false);
-    expect(readSite({ PUBLIC_HOST: 'a.example', PREVIEWS: 'on', DATA_DIR: '/mine' }, false)).toMatchObject({ previews: true, dataDir: '/mine' });
+    expect(readSite({ PUBLIC_HOST: 'a.example', PREVIEWS: 'off', DATA_DIR: '/mine' }, false)).toMatchObject({ previews: false, dataDir: '/mine' });
   });
 
   it('on Railway without a domain it runs, but no name opens it', () => {
@@ -107,7 +107,7 @@ describe('the line to an outside service', () => {
 describe('an open server', () => {
   const folder = mkdtempSync(join(tmpdir(), 'deploy-'));
   const t = setup({ genreSeeds: {}, auto: true });
-  const site = readSite({ PUBLIC_HOST: 'tune.example' }, false);
+  const site = readSite({ PUBLIC_HOST: 'tune.example', PREVIEWS: 'off' }, false);
   let server: http.Server;
   const call = (path: string, headers: Record<string, string> = {}, method = 'GET', body?: string) =>
     new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }>((resolve, reject) => {

@@ -185,7 +185,7 @@ describe('preview player', () => {
     const seen: (PreviewNow | null)[] = [];
     const { a } = setup(undefined, { onChange: (now) => seen.push(now) });
     a.click();
-    expect(seen[0]).toEqual({ id: 'a', state: 'loading', seconds: 0 });
+    expect(seen[0]).toMatchObject({ id: 'a', state: 'loading', seconds: 0 });
     await flush();
     expect(seen.at(-1)).toMatchObject({ id: 'a', state: 'playing' });
     await vi.advanceTimersByTimeAsync(3000);
@@ -253,7 +253,7 @@ describe('preview in the app', () => {
     await startSignedUp([], true, api);
     expect(plays().map((b) => b.dataset.id)).toEqual(IDS.slice(0, 5));
     expect(asked).toEqual([]);
-    expect($('.menu-page').textContent).toContain('미리듣기: iTunes');
+    expect($('.menu-page').textContent).toContain('provided courtesy of iTunes');
     const pools = api.of('pool').length;
     const made = lastRecommender();
 
@@ -282,6 +282,28 @@ describe('preview in the app', () => {
     expect(stored().history).toEqual([]);
     byText('추천 5곡').click();
     await flush();
+  });
+
+  it('shows Apple\'s badge with the way to the store and the source while a preview plays, only then', async () => {
+    vi.stubGlobal('Audio', FakeAudio);
+    const { api } = apiWithPreview();
+    await startSignedUp([], true, api);
+    const offer = bar()!.querySelector<HTMLElement>('.pb-end')!;
+    const badge = offer.querySelector<HTMLAnchorElement>('.pb-badge')!;
+    expect(offer.hasAttribute('data-on')).toBe(false);
+    expect(badge.hasAttribute('href')).toBe(false);
+    plays()[1]!.click();
+    await flush();
+    expect(offer.hasAttribute('data-on')).toBe(true);
+    expect(badge.href).toBe(`https://music.apple.com/kr/song/${IDS[1]}`);
+    expect(badge.target).toBe('_blank');
+    expect(badge.querySelector('img')!.getAttribute('src')).toContain('badges/get-it-on-itunes-store.svg');
+    expect(badge.querySelector('img')!.height).toBeGreaterThanOrEqual(30);
+    expect(offer.textContent).toBe('provided courtesy of iTunes');
+    barPlay().click();
+    await flush();
+    expect(offer.hasAttribute('data-on')).toBe(false);
+    expect(badge.hasAttribute('href')).toBe(false);
   });
 
   it('stops the preview when its song leaves the recommendations', async () => {

@@ -58,7 +58,13 @@
 .playbar:not([data-state="empty"]) .pb-fill { background: var(--accent); }
 .playbar[data-message] .pb-sub { color: var(--ink); }
 
-.pb-end { display: flex; justify-content: flex-end; }
+.pb-end { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; min-width: 0; }
+.pb-end:not([data-on]) { visibility: hidden; }
+/* The badge is Apple's artwork: never smaller than 30 px, changed or covered. */
+.pb-badge { display: block; line-height: 0; border-radius: 5px; }
+.pb-badge:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.pb-badge img { display: block; width: auto; height: 30px; }
+.pb-courtesy { color: var(--muted); font-size: 10px; line-height: 1.2; white-space: nowrap; }
 
 /* Keep what is under it clear: the row below the graph (rule, legend, zoom) and the notices sit above the bar. */
 .app:has(> .playbar) .tree-area { padding-bottom: 92px; }
@@ -74,6 +80,15 @@ body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { botto
     margin: 12px auto;
     transform: none;
   }
+  /* While something plays it comes to the bottom of the screen, so that the badge is there wherever ▶ was pressed. The page keeps its length. */
+  .playbar:not([data-state="empty"]) {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    margin: 0;
+    transform: translateX(-50%);
+  }
+  .app:has(> .playbar:not([data-state="empty"])) { padding-bottom: 88px; }
   .app:has(> .playbar) .tree-area { padding-bottom: 0; }
   /* The bar is in the page flow here: while it is in view, the notices go above it (playbar.ts liftAbove). */
   body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { bottom: calc(16px + var(--playbar-lift, 0px)); }
@@ -81,7 +96,10 @@ body:has(.app:not([hidden]) > .playbar) .notices:not(.signup > .notices) { botto
 
 @media (max-width: 599px) {
   .playbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding-right: 8px; }
-  .pb-progress, .pb-end { display: none; }
+  .pb-progress { display: none; }
+  .pb-end:not([data-on]) { display: none; }
+  .pb-end { flex-direction: row; grid-column: 1 / -1; align-items: center; justify-content: space-between; padding: 0 4px; }
+  .playbar:has(.pb-end[data-on]) { height: auto; padding-block: 8px; }
   .pb-prev, .pb-next { width: 40px; height: 40px; }
   .pb-play { width: 44px; height: 44px; }
 }

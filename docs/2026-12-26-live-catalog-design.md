@@ -1052,6 +1052,6 @@ DB는 임시 폴더에 새로 만든다. 아래를 차례로 하고 걸린 시�
 - **줄 길이 한도 (`MAX_WAITING`):** 외부 호스트마다 사용자 요청 40개, 뒤 요청 300개까지 기다린다. 넘으면 바로 실패해 저장된 노래로 답한다.
 - **저장 공간:** 볼륨 자리(`RAILWAY_VOLUME_MOUNT_PATH`)를 쓰고, 상한의 기본값을 DB 150MB와 표지 200MB로 줄인다(0.5GB 볼륨에 맞춤).
 - **이 컴퓨터 전용 기능:** `/api/cache-stats`는 배포하면 아무에게도 답하지 않는다. ListenBrainz 가져오기와 리캡은 공개된 기록만 읽으므로 연다.
-- **미리듣기:** 배포하면 기본으로 끈다. 켜려면 `PREVIEWS=on`. 서버가 `<html data-previews="off">`를 넣으면 화면에 재생 버튼과 재생 바가 없다.
+- **미리듣기:** 켜져 있고 `PREVIEWS=off`로 끈다. 끄면 서버가 `<html data-previews="off">`를 넣어 화면에 재생 버튼과 재생 바가 없다. Apple 조건에 맞춰 재생하는 동안 재생 바에 공식 iTunes Store 배지(30px, 원본 그대로), 그 곡의 스토어 링크(`app=itunes`), `provided courtesy of iTunes`를 보인다. 스토어 페이지가 없는 곡은 미리듣기가 없는 것으로 본다. 899px 이하에서는 재생하는 동안만 재생 바가 화면 아래에 고정된다.
 - **보안 헤더:** CSP, HSTS, `Referrer-Policy`, `X-Frame-Options`. 배포했을 때만 붙인다.
 - **테스트:** `test/server-deploy.test.ts`.

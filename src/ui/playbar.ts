@@ -15,6 +15,9 @@ export const PLAYBAR_TEXTS = {
   play: (title: string) => `'${title}' 10초 미리듣기`,
   stop: '미리듣기 멈추기',
   nothing: '미리듣기할 곡이 없어요',
+  store: (title: string) => `iTunes Store에서 '${title}' 보기 (새 탭)`,
+  /** Apple's own words for the source of a preview; they stay in English. */
+  courtesy: 'provided courtesy of iTunes',
   nowPlaying: (title: string, artist: string) => `미리듣기 중: ${title}, ${artist}`,
 };
 /** How long a message (no preview, failed) stays in the second line. */
@@ -32,6 +35,8 @@ export interface PlayBarView {
   track: PlayBarTrack | null;
   state: 'empty' | 'loading' | 'playing';
   seconds: number;
+  /** Page of the playing song in the iTunes Store. */
+  store?: string | null;
   /** Title of the song that ▶ plays while nothing plays; null when there is none. */
   first: string | null;
   canPrevious: boolean;
@@ -84,13 +89,17 @@ export function createPlayBar({ onToggle, onPrevious, onNext }: PlayBarOptions) 
   const previous = control('pb-prev', ICONS.previous, onPrevious);
   const play = control('pb-play', ICONS.play, onToggle);
   const next = control('pb-next', ICONS.next, onNext);
+  // Apple's conditions for a preview (docs/deploy.md): its badge, unchanged and at least 30 px high, with the way to the store, and the source.
+  const badge = h('a', { class: 'pb-badge', target: '_blank', rel: 'noopener noreferrer' },
+    h('img', { src: `${import.meta.env.BASE_URL}badges/get-it-on-itunes-store.svg`, alt: 'Get it on iTunes Store', width: 102, height: 30 }));
+  // It keeps the buttons in the middle also while it is empty.
+  const offer = h('div', { class: 'pb-end' }, badge, h('span', { class: 'pb-courtesy' }, PLAYBAR_TEXTS.courtesy));
   const el = h('div', { class: 'playbar', role: 'region', 'aria-label': PLAYBAR_TEXTS.region, 'data-state': 'empty' },
     h('div', { class: 'pb-now' }, art, h('div', { class: 'pb-text' }, title, sub)),
     h('div', { class: 'pb-center' },
       h('div', { class: 'pb-transport' }, previous, play, next),
       h('div', { class: 'pb-progress' }, elapsed, h('div', { class: 'pb-track', 'aria-hidden': 'true' }, fill), total)),
-    // Keeps the buttons in the middle.
-    h('div', { class: 'pb-end', 'aria-hidden': 'true' }));
+    offer);
 
   let view: PlayBarView = EMPTY;
   let message: string | null = null;
@@ -113,6 +122,9 @@ export function createPlayBar({ onToggle, onPrevious, onNext }: PlayBarOptions) 
       play.dataset.on = String(on);
       play.replaceChildren(icon(on ? ICONS.stop : ICONS.play));
     }
+    setAttrs(offer, { 'data-on': Boolean(track && view.store) });
+    if (track && view.store) setAttrs(badge, { href: view.store, 'aria-label': PLAYBAR_TEXTS.store(track.title), title: PLAYBAR_TEXTS.store(track.title) });
+    else setAttrs(badge, { href: null });
     enable(previous, PLAYBAR_TEXTS.previous, canPrevious);
     enable(next, PLAYBAR_TEXTS.next, canNext);
     const ratio = Math.min(1, Math.max(0, seconds / PREVIEW_SECONDS));

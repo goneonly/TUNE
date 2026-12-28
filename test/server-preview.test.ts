@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDb } from '../server/db.ts';
 import {
-  appleUrl, artistMatches, bestMatch, createPreviewService, PREVIEW_COUNTRIES, PREVIEW_TTL, titleScore, tracksOf,
+  appleUrl, artistMatches, bestMatch, createPreviewService, PREVIEW_COUNTRIES, PREVIEW_TTL, storeUrl, titleScore, tracksOf,
 } from '../server/preview.ts';
 import type { ItunesTrack } from '../server/preview.ts';
 import { createApi } from '../server/routes.ts';
@@ -106,6 +106,19 @@ describe('preview: matching', () => {
     expect(appleUrl('javascript:alert(1)')).toBeNull();
     expect(appleUrl(undefined)).toBeNull();
     expect(bestMatch([track('aespa', 'Supernova', 'https://cdn.example/x.m4a')], 'Supernova', 'aespa')).toBeNull();
+  });
+});
+
+describe('preview: the page in the store', () => {
+  it('opens the iTunes Store, at Apple only', () => {
+    expect(storeUrl('https://music.apple.com/us/album/a/1?i=2&uo=4')).toBe('https://music.apple.com/us/album/a/1?i=2&uo=4&app=itunes');
+    for (const none of ['https://music.example/1', 'javascript:alert(1)', '', null, undefined]) expect(storeUrl(none)).toBeNull();
+  });
+
+  it('a track without a page there is no match: its preview could not be shown with the way to the store', () => {
+    const wanted = track('aespa', 'Supernova', 'https://audio-ssl.itunes.apple.com/x.m4a');
+    expect(bestMatch([{ ...wanted, trackViewUrl: undefined }], 'Supernova', 'aespa')).toBeNull();
+    expect(bestMatch([{ ...wanted, trackViewUrl: 'https://music.apple.com/us/album/a/1?i=2' }], 'Supernova', 'aespa')).not.toBeNull();
   });
 });
 

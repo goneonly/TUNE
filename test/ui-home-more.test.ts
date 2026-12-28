@@ -233,7 +233,7 @@ describe('자세히 in the profile menu', () => {
     expect(document.activeElement).toBe(back());
     expect($('.avatar').getAttribute('aria-controls')).toBe('profile-more');
     expect(all('.menu-page li').map((li) => li.textContent)).toEqual([
-      '함께 들은 데이터: ListenBrainz', '태그: MusicBrainz (CC BY-NC-SA 3.0)', '앨범 표지: Cover Art Archive', '미리듣기: iTunes']);
+      '함께 들은 데이터: ListenBrainz', '태그: MusicBrainz (CC BY-NC-SA 3.0)', '앨범 표지: Cover Art Archive', '미리듣기: provided courtesy of iTunes. iTunes Store는 미국과 다른 나라에 등록된 Apple Inc.의 서비스표예요.']);
   });
 
   it('goes back to the menu with the focus on 자세히', async () => {

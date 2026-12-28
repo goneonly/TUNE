@@ -304,7 +304,7 @@ describe('cache: stale while revalidate', () => {
     const clock = createClock();
     let url = 'https://audio-ssl.itunes.apple.com/old.m4a';
     let hold = false;
-    const net = createFakeFetch(clock, () => (hold ? 'hang' : jsonReply({ results: [{ artistName: 'Artist 1', trackName: 'Song 1', previewUrl: url }] })));
+    const net = createFakeFetch(clock, () => (hold ? 'hang' : jsonReply({ results: [{ artistName: 'Artist 1', trackName: 'Song 1', previewUrl: url, trackViewUrl: 'https://music.apple.com/us/album/a/1?i=2' }] })));
     const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep });
     const db = openDb();
     db.saveSongInfo({ ...info(1), title: 'Song 1', artist: 'Artist 1', artists: [{ id: aid(1), name: 'Artist 1', genres: null }] }, 1);

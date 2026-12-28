@@ -19,7 +19,7 @@ export const PREVIEW_TEXTS = {
   stop: '미리듣기 멈추기',
   none: '미리듣기가 없어요',
   failed: '미리듣기를 불러오지 못했어요.',
-  credit: '미리듣기: iTunes',
+  credit: '미리듣기: provided courtesy of iTunes. iTunes Store는 미국과 다른 나라에 등록된 Apple Inc.의 서비스표예요.',
   full: '전체 듣기',
 };
 
@@ -29,7 +29,7 @@ type State = 'idle' | 'loading' | 'playing' | 'none';
 export type AudioLike = Pick<HTMLAudioElement, 'play' | 'pause' | 'currentTime' | 'volume' | 'src' | 'preload' | 'addEventListener' | 'removeEventListener' | 'removeAttribute' | 'load'>;
 
 /** What plays right now, for the play bar: the song, whether it is still loading, and how far it is (seconds). */
-export interface PreviewNow { id: string; state: 'loading' | 'playing'; seconds: number }
+export interface PreviewNow { id: string; state: 'loading' | 'playing'; seconds: number; /** Its page in the iTunes Store, once known. */ store?: string | null }
 
 export interface PreviewOptions {
   fetch: (id: string, signal: AbortSignal) => Promise<PreviewResponse>;
@@ -79,12 +79,12 @@ export function createPreviewPlayer({ fetch, title, createAudio = () => new Audi
     if (ring) ring.style.strokeDashoffset = String(100 - (state === 'playing' ? (current?.progress ?? 0) * 100 : 0));
   }
   const nowOf = (): PreviewNow | null =>
-    current ? { id: current.id, state: current.state, seconds: current.progress * PREVIEW_SECONDS } : null;
+    current ? { id: current.id, state: current.state, seconds: current.progress * PREVIEW_SECONDS, store: answers.get(current.id)?.trackUrl || null } : null;
   let reported = '';
   /** Tells `onChange` what plays, when that changed. */
   function report() {
     const now = nowOf();
-    const key = now ? `${now.id}|${now.state}|${now.seconds.toFixed(2)}` : '';
+    const key = now ? `${now.id}|${now.state}|${now.seconds.toFixed(2)}|${now.store ?? ''}` : '';
     if (key === reported) return;
     reported = key;
     onChange?.(now);
@@ -204,7 +204,7 @@ export function createPreviewPlayer({ fetch, title, createAudio = () => new Audi
       if (button.dataset.id !== id) button.dataset.id = id;
       paint(button);
     },
-    /** The 'full song' link on Apple Music; shown once the server has told where it is. */
+    /** The 'full song' link to its page at Apple; shown once the server has told where it is. */
     link(): HTMLAnchorElement {
       const link = h('a', { class: 'preview-full', target: '_blank', rel: 'noopener noreferrer', hidden: true }, PREVIEW_TEXTS.full);
       links.add(link);

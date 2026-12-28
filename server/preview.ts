@@ -50,6 +50,20 @@ export function appleUrl(value: string | undefined): string | null {
   return apple ? url.href : null;
 }
 
+/**
+ * The page of the track in the iTunes Store. Apple wants a store badge that leads there next to every preview
+ * (docs/deploy.md), so a track without such a page has no preview for us.
+ */
+export function storeUrl(value: string | null | undefined): string | null {
+  const url = appleUrl(value ?? undefined);
+  if (!url) return null;
+  const page = new URL(url);
+  page.searchParams.set('app', 'itunes');
+  return page.href;
+}
+const answerOf = (previewUrl: string | null, trackUrl: string | null): PreviewResponse =>
+  (previewUrl && trackUrl ? { previewUrl, trackUrl } : { previewUrl: null, trackUrl: null });
+
 // ---- Matching -------------------------------------------------------------------
 
 /** Words that mark another recording of a song. Allowed only when the title we look for has them too. */
@@ -109,7 +123,7 @@ export function bestMatch(tracks: readonly ItunesTrack[], title: string, firstAr
   let best: ItunesTrack | null = null;
   let bestScore = 0;
   for (const track of tracks) {
-    if (!appleUrl(track.previewUrl) || !artistMatches(track.artistName, firstArtist)) continue;
+    if (!appleUrl(track.previewUrl) || !appleUrl(track.trackViewUrl) || !artistMatches(track.artistName, firstArtist)) continue;
     const score = titleScore(track.trackName, title);
     if (score > bestScore) { best = track; bestScore = score; }
   }
@@ -139,7 +153,7 @@ export function createPreviewService({ db, upstream, now = Date.now, countries =
       const params = new URLSearchParams({ term: `${artist} ${title}`, media: 'music', entity: 'song', limit: '10', country });
       const answer = await upstream.request(`${ITUNES_SEARCH}?${params}`, { priority });
       const track = bestMatch(tracksOf(answer), title, artist);
-      if (track) return { previewUrl: appleUrl(track.previewUrl), trackUrl: appleUrl(track.trackViewUrl) };
+      if (track) return answerOf(appleUrl(track.previewUrl), storeUrl(track.trackViewUrl));
     }
     return { previewUrl: null, trackUrl: null };
   }
@@ -163,14 +177,14 @@ export function createPreviewService({ db, upstream, now = Date.now, countries =
     };
     if (stored && now() - stored.fetched_at < (stored.preview_url ? PREVIEW_TTL.found : PREVIEW_TTL.none)) {
       stats?.hit('previews');
-      return { previewUrl: stored.preview_url, trackUrl: stored.track_url };
+      return answerOf(stored.preview_url, storeUrl(stored.track_url));
     }
     // An old preview address most likely still plays: it answers at once while a new one is asked for in the background.
     // An old "no preview" is asked again before answering, since the song may have one now.
     if (stored?.preview_url) {
       stats?.stale('previews');
       if (!pending.has(songId)) { stats?.refresh('previews'); start('background').catch(() => {}); }
-      return { previewUrl: stored.preview_url, trackUrl: stored.track_url };
+      return answerOf(stored.preview_url, storeUrl(stored.track_url));
     }
     stats?.miss('previews');
     const job = start('user');

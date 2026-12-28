@@ -80,7 +80,7 @@ npm run dev      # 서버와 화면을 함께 띄움 → http://127.0.0.1:5173
 
 - 함께 들은 데이터: [ListenBrainz](https://listenbrainz.org)
 - 태그: [MusicBrainz](https://musicbrainz.org), [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/). 이 라이선스 때문에 비상업 용도로만 씁니다.
-- 미리듣기: iTunes 검색 API (Apple). 소리는 저장하지 않습니다.
+- 미리듣기: iTunes 검색 API (Apple), provided courtesy of iTunes. 소리는 저장하지 않습니다. iTunes Store 배지는 Apple의 그림이고, iTunes Store는 미국과 다른 나라에 등록된 Apple Inc.의 서비스표입니다.
 - 앨범 표지: [Cover Art Archive](https://coverartarchive.org). 그림의 저작권은 각 권리자에게 있습니다.
 
 ## 문서

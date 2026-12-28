@@ -1468,6 +1468,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       track: known ? { title: known.title, artist: known.artist, art: known.cover ? coverSrc(known.id, 250) : null } : null,
       state: now?.state ?? 'empty',
       seconds: now?.seconds ?? 0,
+      store: now?.store ?? null,
       first: order[0] ? song(order[0]).title : null,
       canPrevious: at > 0,
       canNext: at >= 0 && at < order.length - 1,

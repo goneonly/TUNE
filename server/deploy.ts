@@ -30,8 +30,8 @@ export function readSite(env: Env, dev: boolean): Site {
   const dataDir = env.DATA_DIR || (open ? env.RAILWAY_VOLUME_MOUNT_PATH : undefined) || undefined;
   return {
     open, hosts: new Set(open ? names : []), listen: open ? '0.0.0.0' : '127.0.0.1', dataDir,
-    // Apple allows previews on a public page only under conditions that TUNE does not meet yet (docs/deploy.md).
-    previews: !open || env.PREVIEWS === 'on',
+    // The play bar meets Apple's conditions for previews (docs/deploy.md). This turns them off without a new version, should Apple ask.
+    previews: env.PREVIEWS !== 'off',
   };
 }
 
