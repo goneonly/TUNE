@@ -5,13 +5,14 @@ import { cleanSmall, smallGenreLabel, smallGenresOf, type SmallGenreId } from '.
 import { ERAS, GENRES, MAX_ARTISTS, erasForBirthYear, type ArtistId, type GenreId, type Strength, type Taste } from '../core/types';
 import { placeBeside } from './beside';
 import { h, setAttrs, svg, syncRows } from './dom';
-import { layoutTree } from './layout';
+import { createHero, type Hero } from './hero';
 import { DEFAULT_PLATFORM } from './platform';
 import {
   choose, cleanName, eraLabel, FIRST_BIRTH_YEAR, nameProblem, nextStrength, readBirthYear, type Profile,
 } from './profile';
 import { asksServices, LOCAL_DELAY_MS, REMOTE_DELAY_MS } from './search';
 import { asObject, fitName } from './text';
+import './signup-enter.css';
 
 export interface SignupOptions {
   /** Answers to start from when the taste is chosen again; null for a new profile. */
@@ -56,6 +57,14 @@ export const WAITING_HINTS = ['고른 가수의 노래를 찾고 있어요', '�
 export const HINT_MS = 4000;
 /** What a screen reader hears, once, instead of every change. */
 export const WAITING_SPOKEN = '몇 초 걸릴 수 있어요. 잠시만 기다려 주세요.';
+
+/** The opening of the first screen, and the change from one question to another (signup-enter.css). */
+export const ENTER_MS = 1600;
+export const STEP_MS = 220;
+/** The opening plays once per page load. */
+let entered = false;
+
+const isStill = () => document.hidden || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: SignupOptions) {
   const isNew = profile === null;
@@ -413,11 +422,12 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
 
   // ---- Frame --------------------------------------------------------------
 
-  const me = svg('svg', { class: 'signup-me', 'aria-hidden': 'true' });
+  const me = svg('svg', { class: 'signup-me', 'aria-hidden': 'true', viewBox: '0 0 56 56', width: 56, height: 56 });
   const title = h('h1', { tabindex: -1 });
   const lead = h('p', { class: 'lead' });
   const content = h('div', { class: 'signup-content' });
-  const body = h('div', { class: 'signup-body' }, h('div', { class: 'signup-column' }, me, title, lead, content));
+  const column = h('div', { class: 'signup-column' }, me, title, lead, content);
+  const body = h('div', { class: 'signup-body' }, column);
   const back = h('button', { type: 'button', class: 'quiet' }, '뒤로');
   const cancel = h('button', { type: 'button', class: 'quiet', hidden: isNew }, '취소');
   const progress = h('div', { class: 'progress', role: 'progressbar', 'aria-label': '진행', 'aria-valuemin': 1, 'aria-valuemax': TITLES.length }, ...TITLES.map(() => h('i')));
@@ -427,7 +437,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const jump = h('button', { type: 'button', class: 'small-jump', tabindex: -1, 'aria-hidden': 'true', hidden: true }, SMALL_TEXTS.jump);
   jump.addEventListener('click', () => {
     smallFold.open = true;
-    smallFold.scrollIntoView?.({ block: 'start', behavior: matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    smallFold.scrollIntoView?.({ block: 'start', behavior: isStill() ? 'auto' : 'smooth' });
     drawJump();
   });
   let foldSeen = true;
@@ -444,30 +454,73 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const el = h('section', { class: 'signup', role: 'dialog', 'aria-label': isNew ? '가입' : '취향 다시 고르기' },
     h('div', { class: 'signup-top' }, back, progress, cancel), body, h('div', { class: 'signup-bottom' }, jump, message, next));
 
-  /** The circle that will stand in the middle of the graph, on the first screen with some branches to show what is coming. */
+  /** The small graph on the first screen; null on every other one. */
+  let hero: Hero | null = null;
+  function dropHero(): void {
+    hero?.stop();
+    hero?.el.replaceWith(me);
+    hero = null;
+  }
+
+  /** The circle that will stand in the middle of the graph; on the first screen it is part of the small graph. */
   function drawMe(): void {
-    const shown = cleanName(nameInput.value) || '나';
-    const width = step ? 56 : 420;
-    const height = step ? 56 : 190;
-    const radius = step ? 28 : 36;
-    setAttrs(me, { viewBox: `0 0 ${width} ${height}`, width, height, 'data-large': step === 0 });
-    const { size, lines } = fitName(shown, radius * 1.6, [0.5, 0.44, 0.38, 0.34].map((share) => Math.round(share * radius)));
-    const top = height / 2 + size * 0.36 - ((lines.length - 1) * size * 1.15) / 2;
+    const name = cleanName(nameInput.value) || '나';
+    if (step === 0) {
+      if (!hero) me.replaceWith((hero = createHero()).el);
+      return hero.setName(name);
+    }
+    dropHero();
+    const radius = 28;
+    const { size, lines } = fitName(name, radius * 1.6, [0.5, 0.44, 0.38, 0.34].map((share) => Math.round(share * radius)));
+    const top = radius + size * 0.36 - ((lines.length - 1) * size * 1.15) / 2;
     me.replaceChildren(
-      ...(step ? [] : exampleBranches(width, height)),
-      svg('circle', { class: 'signup-circle', cx: width / 2, cy: height / 2, r: radius }),
+      svg('circle', { class: 'signup-circle', cx: radius, cy: radius, r: radius }),
       ...lines.map((line, i) => {
-        const text = svg('text', { x: width / 2, y: (top + i * size * 1.15).toFixed(1), 'font-size': size });
+        const text = svg('text', { x: radius, y: (top + i * size * 1.15).toFixed(1), 'font-size': size });
         text.textContent = line;
         return text;
       }));
+  }
+
+  // ---- Motion: only classes that are taken away again, so the normal style is always the end.
+
+  let motionTimer: ReturnType<typeof setTimeout> | undefined;
+  function endMotion(): void {
+    clearTimeout(motionTimer);
+    el.classList.remove('entering');
+    column.removeAttribute('data-from');
+  }
+  function playEntrance(): void {
+    if (entered || !isNew || step !== 0 || isStill()) return;
+    entered = true;
+    el.classList.add('entering');
+    motionTimer = setTimeout(endMotion, ENTER_MS);
+    hero?.enter();
+  }
+  /** Any key or press shows the finished screen at once. */
+  function skipEntrance(e: Event): void {
+    if (!el.classList.contains('entering')) return;
+    endMotion();
+    // A new graph is a finished one. Not under the finger that is taking hold of it.
+    if (!hero || hero.el.contains(e.target as Node)) return;
+    dropHero();
+    drawMe();
+  }
+  for (const type of ['keydown', 'pointerdown', 'input']) el.addEventListener(type, skipEntrance, true);
+  function slide(from: 'next' | 'back'): void {
+    endMotion();
+    if (isStill()) return;
+    // Reading the width starts the animation anew when one is still running.
+    void column.offsetWidth;
+    column.setAttribute('data-from', from);
+    motionTimer = setTimeout(endMotion, STEP_MS);
   }
 
   function say(text: string): void {
     message.textContent = text;
   }
 
-  function show(focus: boolean): void {
+  function show(from: 'next' | 'back' | null): void {
     stopHints();
     mode = 'ask';
     next.hidden = false;
@@ -501,7 +554,9 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     [...progress.children].forEach((part, i) => setAttrs(part, { 'data-done': i <= step }));
     setAttrs(progress, { 'aria-valuenow': step + 1, 'aria-valuetext': `${TITLES.length}단계 중 ${step + 1}단계` });
     body.scrollTop = 0;
-    if (focus) (step === 0 ? nameInput : title).focus({ preventScroll: true });
+    if (!from) return;
+    slide(from);
+    (step === 0 ? nameInput : title).focus({ preventScroll: true });
   }
 
   function eraLead(): string[] {
@@ -529,6 +584,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   /** The graph is being made (or could not be made): the questions step aside. */
   function showWaiting(lead_: string, retry: (() => void) | null): void {
     stopHints();
+    endMotion();
     mode = retry ? 'fail' : 'wait';
     title.textContent = WAITING_TITLE;
     lead.replaceChildren(h('span', {}, lead_));
@@ -555,7 +611,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     if (step === 1 && !Object.keys(genres).length) return say('장르를 하나 이상 골라 주세요.');
     if (step < 3) {
       step++;
-      return show(true);
+      return show('next');
     }
     onDone({
       name: cleanName(nameInput.value), birthYear: readBirthYear(birthInput.value) ?? null, genres, artists: liked,
@@ -574,11 +630,11 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     if (mode === 'fail') {
       // Back to the last question; what the server was asked for is forgotten.
       onEdit();
-      return show(true);
+      return show('back');
     }
     if (mode !== 'ask' || step === 0) return;
     step--;
-    show(true);
+    show('back');
   });
   cancel.addEventListener('click', onCancel);
   for (const input of [nameInput, birthInput]) {
@@ -593,37 +649,17 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     if (e.key === 'Escape' && !isNew && mode !== 'wait' && !e.isComposing && e.keyCode !== 229) onCancel();
   });
 
-  show(false);
+  show(null);
+  playEntrance();
   return {
     el,
     focus: () => (step === 0 ? nameInput : title).focus({ preventScroll: true }),
-    circle: () => me.querySelector('circle')!,
+    circle: () => hero?.circle() ?? me.querySelector('circle')!,
     /** The screen goes away: nothing may go on running. */
-    stop: () => { stopHints(); watcher?.disconnect(); relatedRequests.forEach((request) => request.abort()); },
+    stop: () => { stopHints(); endMotion(); hero?.stop(); watcher?.disconnect(); relatedRequests.forEach((request) => request.abort()); },
     /** Shows that the graph is being made. */
     wait: () => showWaiting('고른 취향 주변의 노래를 찾고 있어요.', null),
     /** Shows why it could not be made, with a way to try again. */
     fail: (message: string, retry: () => void) => showWaiting(message, retry),
   };
-}
-
-/** A small tree in the style of the real one. It shows no songs, so it is only decoration. */
-function exampleBranches(width: number, height: number): SVGElement[] {
-  const nodes: { id: string; parent: string | null }[] = [{ id: 'me', parent: null }];
-  [5, 3, 6, 2, 5, 4, 3].forEach((count, i) => {
-    nodes.push({ id: `${i}`, parent: 'me' });
-    for (let j = 0; j < count; j++) nodes.push({ id: `${i}.${j}`, parent: j < 3 ? `${i}` : `${i}.${j - 3}` });
-  });
-  const red = new Set(['0.3', '2.4', '4.1']);
-  const size = (id: string) => (id === 'me' ? { width: 72, height: 72 } : red.has(id) ? { width: 18, height: 11 } : { width: 10, height: 4 });
-  const at = layoutTree(nodes, 'me', { width, height }, size);
-  const lines = nodes.slice(1).map(({ id, parent }) => {
-    const [a, b] = [at.get(parent!)!, at.get(id)!];
-    return svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y });
-  });
-  const boxes = nodes.slice(1).map(({ id }) => {
-    const [{ x, y }, box] = [at.get(id)!, size(id)];
-    return svg('rect', { x: x - box.width / 2, y: y - box.height / 2, ...box, rx: 2, 'data-red': red.has(id) });
-  });
-  return [...lines, ...boxes];
 }

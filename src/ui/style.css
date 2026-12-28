@@ -419,9 +419,6 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .signup-me { display: block; flex: none; max-width: 100%; height: auto; margin-bottom: 16px; }
 .signup-circle { fill: var(--ink); }
 .signup-me text { fill: #fff; font-weight: 600; text-anchor: middle; }
-.signup-me line { stroke: var(--line); }
-.signup-me rect { fill: var(--song); }
-.signup-me rect[data-red] { fill: var(--accent-strong); }
 
 .fields { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 360px; margin: 0 auto; text-align: left; }
 .field label { font-weight: 600; }
