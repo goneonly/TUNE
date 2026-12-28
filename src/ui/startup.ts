@@ -1,8 +1,9 @@
 /** The full-screen view before the first graph: while the first songs are being fetched, and when that fails (design doc 7.3). */
+import { checkHint } from '../api/place';
 import type { ApiError } from '../api/types';
 import { h } from './dom';
 
-export const STARTUP_FAILED = '노래를 불러올 수 없어요. 서버가 실행 중인지 확인해 주세요.';
+export const STARTUP_FAILED = `노래를 불러올 수 없어요. ${checkHint()}`;
 /** For a server that answered with an error: it is running, so it is not asked about. */
 const STARTUP_ERROR = '노래를 불러올 수 없어요.';
 

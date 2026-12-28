@@ -231,7 +231,7 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .below-tree { display: flex; flex: none; align-items: center; gap: 8px; min-height: 48px; padding: 8px 16px 8px 24px; border-top: 1px solid var(--hair); }
 .rule { margin-right: auto; color: var(--muted); font-size: 13px; }
 .zoom { display: flex; }
-.zoom button { min-width: 32px; min-height: 32px; padding: 0 8px; border-radius: 8px; }
+.zoom button { white-space: nowrap; min-width: 32px; min-height: 32px; padding: 0 8px; border-radius: 8px; }
 .zoom button:hover:not([aria-disabled="true"]) { background: var(--fill); }
 
 .edge { stroke: var(--line); transition: stroke .25s, stroke-width .25s; }

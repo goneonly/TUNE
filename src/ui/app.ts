@@ -751,7 +751,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     }
     if (!gone.length) return showProblem(TEXTS.keptPool, () => void refresh(kept.length ? 'zoom' : keepView));
     const text = kept.length || gone.length > 1 ? TEXTS.songsFailed(titles(gone), kept.length)
-      : error.code === 'no_songs' ? error.message : TEXTS.songFailed(titles(gone)[0]!);
+      : error.code === 'no_songs' || error.code === 'too_many' ? error.message : TEXTS.songFailed(titles(gone)[0]!);
     // The kept ones are recorded already: asking again covers them too.
     showProblem(text, () => {
       if (!profile || !recommender) return;

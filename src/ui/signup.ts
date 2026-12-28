@@ -38,7 +38,7 @@ export const SMALL_TEXTS = {
   /** Over the bottom bar while the choice itself is still below the screen. */
   jump: '세부 장르도 고를 수 있어요 ↓',
 };
-export const PRIVACY = '이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 가수와 들은 노래, 검색어는 노래를 찾기 위해 ListenBrainz와 MusicBrainz에 전달돼요.';
+export const PRIVACY = '이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 취향과 들은 노래, 검색어는 추천할 노래를 찾기 위해 TUNE 서버로 보내고, 그중 가수와 노래, 검색어는 ListenBrainz와 MusicBrainz에 전달돼요.';
 export const WAITING_TITLE = '나만의 그래프를 만들고 있어요';
 export const ARTISTS_FAILED = '가수를 불러오지 못했어요';
 /** While the graph is made (up to 20 seconds) a short sentence changes every few seconds, and stays on the last one. */

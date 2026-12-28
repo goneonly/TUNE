@@ -1,5 +1,6 @@
 /** The search field at the top (design doc 7.4): the server finds the songs, this file keeps the window calm while the answers come. */
 import { asksServices, isAbort, toApiError } from '../api/client';
+import { checkHint } from '../api/place';
 import type { Api, SearchMode, SearchResponse, SongBrief } from '../api/types';
 import { mergeEvidence, readIntent } from '../core/intent';
 import { h, setAttrs, syncRows } from './dom';
@@ -19,14 +20,14 @@ const FEW_SONGS = 3;
 const SEARCHING = '찾고 있어요';
 const NOTHING = '찾는 노래가 없어요. 가수 이름을 함께 입력해 보세요.';
 /** Only for a server that cannot be reached; a server that answered with an error is running. */
-const FAILED_OFFLINE = '검색하지 못했어요. 서버가 실행 중인지 확인해 주세요.';
+const FAILED_OFFLINE = `검색하지 못했어요. ${checkHint()}`;
 const FAILED = '검색하지 못했어요. 잠시 뒤에 다시 시도해 주세요.';
 const SONGS_FAILED = '인기곡을 불러오지 못했어요.';
 const NO_SONGS = '이 가수의 노래를 찾지 못했어요.';
 export const SEARCH_TEXTS = {
   heard: '들었어요',
   /** Read with the field: the two buttons of a row are for the mouse and the finger only. */
-  how: '노래를 고르면 노래 화면이 열려요. 거기서 미리듣기와 들었어요를 쓸 수 있어요.',
+  how: '노래를 고르면 노래 화면이 열려요. 거기서 들었어요를 누를 수 있어요.',
 };
 
 export { asksServices };

@@ -8,6 +8,11 @@ export const TIMEOUT_MS = 10_000;
 export const TRIES = 5;
 export const TRIES_BACKGROUND = 3;
 export const BLOCK_PAUSE_MS = 600_000;
+/**
+ * On a deployed server: the most requests that wait for one host. More people at once get what is stored right away,
+ * instead of a place in a line that is longer than anybody waits. A pool gives up after 12 s, about 11 requests.
+ */
+export const MAX_WAITING = { user: 40, background: 300 } as const;
 
 export const POOL_SIZE = 150;
 export const PER_ARTIST = 3;

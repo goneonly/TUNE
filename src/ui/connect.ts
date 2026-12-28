@@ -39,7 +39,7 @@ export const CONNECT_TEXTS = {
   unsupported: '이 서버에서는 쓸 수 없어요',
   off: '연결 안 됨',
   on: '연결됨',
-  about: 'ListenBrainz에 공개된 최근 들은 기록 300번에서 노래를 찾아, 최근 것부터 최대 100번을 가져와요. 사용자 이름은 ListenBrainz에만 전달되고, 가져온 기록은 이 컴퓨터에만 저장돼요. ListenBrainz에는 아무것도 올리지 않아요. 연결한 동안 리캡은 ListenBrainz에 기록된 것으로 만들어요.',
+  about: 'ListenBrainz에 공개된 최근 들은 기록 300번에서 노래를 찾아, 최근 것부터 최대 100번을 가져와요. 사용자 이름은 ListenBrainz에만 전달되고, 가져온 기록은 이 브라우저에만 저장돼요. ListenBrainz에는 아무것도 올리지 않아요. 연결한 동안 리캡은 ListenBrainz에 기록된 것으로 만들어요.',
   label: 'ListenBrainz 사용자 이름',
   import: '들은 기록 가져오기',
   working: 'ListenBrainz에서 들은 기록을 받고 노래를 찾고 있어요.',

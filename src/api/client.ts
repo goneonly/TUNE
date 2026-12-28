@@ -1,5 +1,6 @@
 // What the screen uses to talk to the local server (design doc 7.1). Every failure becomes an ApiError or an AbortError;
 // a malformed answer is an error too, never a crash further down.
+import { checkHint } from './place.ts';
 import type { CoListen, Evidence, GenreId, GenreSongs, Relation, Song, Taste } from '../core/index.ts';
 import { EVIDENCE_KEYS, GENRES, RECAP_KINDS, RECAP_SIZE, RELATION_KINDS } from '../core/index.ts';
 import type {
@@ -25,7 +26,7 @@ export class ClientError extends Error implements ApiError {
 }
 
 export const MESSAGES = {
-  offline: '서버에 연결할 수 없어요. 서버가 실행 중인지 확인해 주세요.',
+  offline: `서버에 연결할 수 없어요. ${checkHint()}`,
   timeout: '서버가 너무 늦게 답해요. 잠시 뒤에 다시 시도해 주세요.',
   server: '서버에 문제가 생겼어요. 잠시 뒤에 다시 시도해 주세요.',
   badResponse: '서버의 답을 이해하지 못했어요. 화면을 새로고침해 보세요.',

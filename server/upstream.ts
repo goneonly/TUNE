@@ -28,6 +28,8 @@ export interface UpstreamOptions {
   /** One line per answer: host, status and duration. Never the query or an id. */
   log?: (line: string) => void;
   userAgent?: string;
+  /** The most requests of each kind that wait for one host; one more fails at once as busy. No limit when left out. */
+  maxWaiting?: Readonly<Record<Priority, number>>;
 }
 
 export interface Upstream {
@@ -262,6 +264,10 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     if (entry) {
       if (priority === 'user') entry.priority = 'user';
     } else {
+      const most = options.maxWaiting?.[priority] ?? Infinity;
+      if (state.queue.filter((waiting) => waiting.priority === priority).length >= most) {
+        return Promise.reject(new UpstreamError('busy', 'busy: too many are waiting'));
+      }
       entry = {
         key, url, host, body: text, area, priority, seq: seq++, attempts: 0, notBefore: 0,
         waiters: new Set(), controller: undefined, inFlight: false,

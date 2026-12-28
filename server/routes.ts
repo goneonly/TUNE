@@ -1,5 +1,5 @@
 // Addresses, input checks and the static files (design doc 3.3 and 5.3).
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY } from '../src/core/index.ts';
@@ -9,6 +9,8 @@ import type { ApiErrorBody, PoolRequest, RecapPeriod, SearchMode } from '../src/
 import type { CacheKeeper } from './cache.ts';
 import type { Catalog } from './catalog.ts';
 import { MAX_BODY_BYTES, MAX_QUERY_LENGTH, POOL_DEADLINE_MS } from './config.ts';
+import { createLimiter, HOME, SITE_HEADERS, visitorOf } from './deploy.ts';
+import type { Kind, Limiter, Site } from './deploy.ts';
 import { NoSongsError } from './pool.ts';
 import type { PoolService } from './pool.ts';
 import { COVER_SIZES } from './covers.ts';
@@ -36,8 +38,22 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isId = (value: unknown): value is string => typeof value === 'string' && ID_PATTERN.test(value);
 const isStrength = (value: unknown): value is Strength => value === 1 || value === 2;
 
-/** localhost or 127.0.0.1, any port. Anything else could be a web page talking to this server by a rebinding trick. */
-export const hostAllowed = (host: string | undefined) => host !== undefined && /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(host);
+/**
+ * At home localhost or 127.0.0.1, any port: anything else could be a web page talking to this server by a rebinding trick.
+ * On the internet only the names of the site.
+ */
+export const hostAllowed = (host: string | undefined, site: Site = HOME) => host !== undefined
+  && (site.open ? site.hosts.has(host.toLowerCase().replace(/:\d{1,5}$/, '')) : /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(host));
+
+/** What a request counts as; undefined for the ones that are not counted. */
+export function kindOf(path: string, mode: string | null): Kind | undefined {
+  if (path === '/api/search') return mode === 'songs' || mode === 'artists' ? 'ask' : 'look';
+  if (path === '/api/artists') return 'look';
+  if (path === '/api/pool') return 'pool';
+  if (path.startsWith('/api/cover/')) return 'cover';
+  if (path.startsWith('/api/connect/')) return path.endsWith('/recap') ? 'recap' : 'connect';
+  return 'ask';
+}
 
 /** The other end of the connection is this computer. /api/cache-stats answers only then. */
 export const isLocalAddress = (address: string | undefined) =>
@@ -110,10 +126,12 @@ function parseGenreQuery(value: string | null): Taste['genres'] {
 
 export interface Services {
   catalog: Catalog; search: SearchService; pool: PoolService; preview?: PreviewService; covers?: CoverService; cache?: CacheKeeper;
-  connect?: ConnectService; recaps?: RecapService;
+  connect?: ConnectService; recaps?: RecapService; site?: Site; limiter?: Limiter;
 }
 
-export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps }: Services) {
+export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps, site = HOME, limiter = createLimiter() }: Services) {
+  /** The connections of a platform are for this computer only, or for everybody when the server is on the internet. */
+  const mayConnect = (req: IncomingMessage) => site.open || isLocalAddress(req.socket?.remoteAddress);
   function send(res: ServerResponse, status: number, body?: unknown) {
     if (res.headersSent || res.writableEnded) return;
     if (body === undefined) { res.writeHead(status).end(); return; }
@@ -158,6 +176,14 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
     const method = req.method ?? 'GET';
     const need = (allowed: string) => { if (method !== allowed) throw new HttpError(405, 'method_not_allowed', '지원하지 않는 요청이에요.'); };
 
+    if (site.open) {
+      const kind = kindOf(path, url.searchParams.get('mode'));
+      const wait = kind ? limiter.take(visitorOf(req), kind) : 0;
+      if (wait > 0) {
+        res.setHeader('Retry-After', String(wait));
+        throw new HttpError(429, 'too_many', '요청이 너무 많아요. 잠시 뒤에 다시 시도해 주세요.');
+      }
+    }
     if (path === '/api/search') {
       need('GET');
       const q = (url.searchParams.get('q') ?? '').trim();
@@ -226,13 +252,13 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
     }
     if (path === '/api/cache-stats' && cache) {
       need('GET');
-      if (!isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 볼 수 있어요.');
+      if (site.open || !isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 볼 수 있어요.');
       return send(res, 200, cache.report());
     }
     const connectPath = /^\/api\/connect\/([^/]+)\/import$/.exec(path);
     if (connectPath && connect) {
       need('POST');
-      if (!isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
+      if (!mayConnect(req)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
       if (connectPath[1] !== 'listenbrainz') throw new HttpError(404, 'unknown_platform', CONNECT_MESSAGES.unknownPlatform);
       const body = await readJson(req);
       if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
@@ -252,7 +278,7 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
     const recapPath = /^\/api\/connect\/([^/]+)\/recap$/.exec(path);
     if (recapPath && recaps) {
       need('POST');
-      if (!isLocalAddress(req.socket?.remoteAddress)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
+      if (!mayConnect(req)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
       if (recapPath[1] !== 'listenbrainz') throw new HttpError(404, 'unknown_platform', CONNECT_MESSAGES.unknownPlatform);
       const body = await readJson(req);
       if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
@@ -297,7 +323,10 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
   }
 
   return async function handleApi(req: IncomingMessage, res: ServerResponse) {
-    if (!hostAllowed(req.headers.host)) { fail(res, new HttpError(403, 'bad_host', '이 주소로는 열 수 없어요.')); return; }
+    if (site.open) for (const [name, value] of Object.entries(SITE_HEADERS)) res.setHeader(name, value);
+    // For the platform that runs the server, which asks with a host name of its own. It says nothing about the site.
+    if (req.url === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) { send(res, 200, { ok: true }); return; }
+    if (!hostAllowed(req.headers.host, site)) { fail(res, new HttpError(403, 'bad_host', '이 주소로는 열 수 없어요.')); return; }
     const gone = new AbortController();
     res.on('close', () => { if (!res.writableEnded) gone.abort(); });
     try {
@@ -319,10 +348,11 @@ const TYPES: Record<string, string> = {
 };
 
 /** Serves the files of `root`. A path that leaves it, or any file that is not there, is a 404 (or index.html for a page). */
-export function createStatic(root: string) {
+export function createStatic(root: string, site: Site = HOME) {
   const base = resolve(root);
   return function serveStatic(req: IncomingMessage, res: ServerResponse) {
-    if (!hostAllowed(req.headers.host)) { res.writeHead(403).end(); return; }
+    if (site.open) for (const [name, value] of Object.entries(SITE_HEADERS)) res.setHeader(name, value);
+    if (!hostAllowed(req.headers.host, site)) { res.writeHead(403).end(); return; }
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
     let pathname: string;
     try { pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname); }
@@ -335,8 +365,17 @@ export function createStatic(root: string) {
       file = join(base, 'index.html');
       if (!existsSync(file)) { res.writeHead(404).end(); return; }
     }
-    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    // The names of the built files change with their content; the page itself is asked for again every time.
+    const built = file.startsWith(join(base, 'assets') + sep);
+    res.writeHead(200, {
+      'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
+      ...(site.open ? { 'Cache-Control': built ? 'public, max-age=31536000, immutable' : 'no-cache' } : {}),
+    });
     if (req.method === 'HEAD') { res.end(); return; }
+    if (!site.previews && file === join(base, 'index.html')) {
+      res.end(readFileSync(file, 'utf8').replace('<html', '<html data-previews="off"'));
+      return;
+    }
     createReadStream(file).pipe(res);
   };
 }

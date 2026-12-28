@@ -46,7 +46,7 @@ describe('signing up', () => {
   it('asks four questions, then shows my graph with 5 recommendations before any listen', async () => {
     const api = await start();
     expect($('.app').hidden).toBe(true);
-    expect($('.signup').textContent).toContain('이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 가수와 들은 노래, 검색어는 노래를 찾기 위해 ListenBrainz와 MusicBrainz에 전달돼요.');
+    expect($('.signup').textContent).toContain('이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 취향과 들은 노래, 검색어는 추천할 노래를 찾기 위해 TUNE 서버로 보내고, 그중 가수와 노래, 검색어는 ListenBrainz와 MusicBrainz에 전달돼요.');
     expect($('.signup').textContent).not.toContain('이메일');
     await answer();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
