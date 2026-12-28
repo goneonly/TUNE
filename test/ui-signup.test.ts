@@ -48,6 +48,10 @@ describe('signing up', () => {
     expect($('.app').hidden).toBe(true);
     expect($('.signup').textContent).toContain('이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 취향과 들은 노래, 검색어는 추천할 노래를 찾기 위해 TUNE 서버로 보내고, 그중 가수와 노래, 검색어는 ListenBrainz와 MusicBrainz에 전달돼요.');
     expect($('.signup').textContent).not.toContain('이메일');
+    // The first screen is only the title and the two fields; the notice opens on a press.
+    expect($('.lead').textContent).toBe('');
+    expect($<HTMLDetailsElement>('.privacy').open).toBe(false);
+    expect($('.privacy summary').textContent).toBe('개인정보 안내');
     await answer();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     await next();
@@ -84,7 +88,7 @@ describe('signing up', () => {
     type('#signup-name', '지워');
     enter('#signup-name', { isComposing: true });
     enter('#signup-name', { keyCode: 229 });
-    expect(title()).toBe('내 음악 그래프 만들기');
+    expect(title()).toBe('내 취향에 맞는 새 음악 찾기');
     enter('#signup-name');
     expect(title()).toBe('어떤 장르를 좋아하세요?');
   });
@@ -278,7 +282,7 @@ describe('signing up', () => {
     await start();
     await answer('A', '');
     await start();
-    expect(title()).toBe('내 음악 그래프 만들기');
+    expect(title()).toBe('내 취향에 맞는 새 음악 찾기');
     expect($<HTMLInputElement>('#signup-name').value).toBe('');
     await answer('A', '');
     expect(all('.slot[aria-pressed="true"]')).toHaveLength(0);
@@ -480,7 +484,7 @@ describe('deleting the profile', () => {
     await openMenu('프로필 삭제');
     byText('삭제').click();
     expect(localStorage.length).toBe(0);
-    expect(title()).toBe('내 음악 그래프 만들기');
+    expect(title()).toBe('내 취향에 맞는 새 음악 찾기');
     expect($('.app').hidden).toBe(true);
     await answer('새 사람');
     await next();
@@ -506,7 +510,7 @@ describe('other tabs', () => {
     await startSignedUp([S.s03]);
     localStorage.clear();
     await tell();
-    expect(title()).toBe('내 음악 그래프 만들기');
+    expect(title()).toBe('내 취향에 맞는 새 음악 찾기');
     expect(localStorage.length).toBe(0);
   });
 
@@ -622,7 +626,7 @@ describe('storage that cannot be read or written', () => {
     localStorage.setItem(STORAGE_KEY, 'broken');
     await start();
     expect($('.notice').textContent).toContain('저장된 기록을 읽지 못해 새로 시작했어요');
-    expect(title()).toBe('내 음악 그래프 만들기');
+    expect(title()).toBe('내 취향에 맞는 새 음악 찾기');
     save({ profile: { name: '지원' }, history: [S.s01] });
     await start();
     expect($('.notice').textContent).toContain('저장된 취향을 읽지 못했어요');

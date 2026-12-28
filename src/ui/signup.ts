@@ -28,7 +28,7 @@ export interface SignupOptions {
 /** Artists shown at first, and added by every press of 더 보기. */
 const PAGE = 24;
 const MARKS: Record<Strength, string> = { 1: '♥\ufe0e 좋아요', 2: '♥\ufe0e♥\ufe0e 정말 좋아요' };
-const TITLES = ['내 음악 그래프 만들기', '어떤 장르를 좋아하세요?', '좋아하는 가수가 있나요?', '어느 시대 노래가 좋으세요?'];
+const TITLES = ['내 취향에 맞는 새 음악 찾기', '어떤 장르를 좋아하세요?', '좋아하는 가수가 있나요?', '어느 시대 노래가 좋으세요?'];
 const LEVELS = '한 번 누르면 좋아요, 두 번이면 정말 좋아요, 세 번이면 해제돼요.';
 const SKELETONS = 12;
 export const RELATED_TEXTS = {
@@ -47,6 +47,7 @@ export const SMALL_TEXTS = {
   /** Over the bottom bar while the choice itself is still below the screen. */
   jump: '세부 장르도 고를 수 있어요 ↓',
 };
+export const PRIVACY_TITLE = '개인정보 안내';
 export const PRIVACY = '이름과 태어난 해는 이 브라우저에만 저장돼요. 고른 취향과 들은 노래, 검색어는 추천할 노래를 찾기 위해 TUNE 서버로 보내고, 그중 가수와 노래, 검색어는 ListenBrainz와 MusicBrainz에 전달돼요.';
 export const WAITING_TITLE = '나만의 그래프를 만들고 있어요';
 export const ARTISTS_FAILED = '가수를 불러오지 못했어요';
@@ -77,7 +78,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const nameError = h('p', { id: 'signup-name-problem', class: 'field-error', role: 'alert' });
   const birthInput = h('input', {
     type: 'text', id: 'signup-birth', inputmode: 'numeric', autocomplete: 'bday-year', maxlength: 4, placeholder: '예: 1998', enterkeyhint: 'next',
-    'aria-describedby': 'signup-birth-why signup-birth-problem',
+    'aria-describedby': 'signup-birth-problem',
   });
   const birthError = h('p', { id: 'signup-birth-problem', class: 'field-error', role: 'alert' });
   nameInput.value = profile?.name ?? '';
@@ -85,9 +86,8 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const about = h('div', { class: 'fields' },
     h('div', { class: 'field' }, h('label', { for: 'signup-name' }, '이름'), nameInput, nameError),
     h('div', { class: 'field' },
-      h('label', { for: 'signup-birth' }, '태어난 해 ', h('span', { class: 'optional' }, '선택')), birthInput, birthError,
-      h('p', { id: 'signup-birth-why', class: 'field-note' }, '마지막 질문에서 10대 때의 시대를 미리 골라 두는 데만 써요.')),
-    h('p', { class: 'privacy' }, PRIVACY));
+      h('label', { for: 'signup-birth' }, '태어난 해 ', h('span', { class: 'optional' }, '선택')), birthInput, birthError),
+    h('details', { class: 'privacy' }, h('summary', {}, PRIVACY_TITLE), h('p', {}, PRIVACY)));
 
   const showProblems = (all: boolean): boolean => {
     const problem = nameProblem(nameInput.value);
@@ -475,7 +475,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     title.textContent = TITLES[step]!;
     if (step === 3 && !erasChosen) eras = erasForBirthYear(readBirthYear(birthInput.value) ?? null);
     lead.replaceChildren(...[
-      ['TUNE에 오신 걸 환영해요.', '이름과 취향을 알려 주면 나를 가운데에 둔 그래프로 추천 노래와 그 까닭을 보여줘요.'],
+      [],
       ['하나 이상 골라 주세요.', LEVELS],
       [api.similarArtists ? `고르지 않아도 돼요. ${RELATED_TEXTS.lead}` : '고르지 않아도 돼요.', LEVELS],
       eraLead(),
