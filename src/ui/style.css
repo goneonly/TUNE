@@ -518,6 +518,8 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   aside { width: 100%; overflow: visible; border-top: 1px solid var(--hair); border-left: 0; }
   .page { padding: 24px 16px 16px; }
   .notices { bottom: 16px; left: 50%; }
+  /* Low enough for the top row and for the sentence below the graph (notice-place.ts). */
+  .app:not([hidden]) ~ .notices[data-placed] .notice { gap: 8px; padding: 4px 4px 4px 12px; font-size: 13px; line-height: 1.25; overflow-wrap: anywhere; }
   .search-input, .signup-search { font-size: 16px; }
 }
 

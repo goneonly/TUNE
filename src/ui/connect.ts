@@ -1,8 +1,8 @@
 /**
- * '음악 플랫폼 연동' (docs/impl/D-platform-connect.md, docs/impl/v3/a-history-file.md). The public listens of ListenBrainz
+ * '들은 기록 가져오기' (docs/impl/D-platform-connect.md, docs/impl/v3/a-history-file.md). The public listens of ListenBrainz
  * are imported with a user name, no key. Spotify, YouTube Music and Apple Music give their history as a file, which is
  * read in this browser. The other platforms are plain grey list items with the reason they are not available yet.
- * Nothing is sent before 들은 기록 가져오기 is pressed or a file is chosen.
+ * Nothing is sent before 가져오기 is pressed or a file is chosen.
  */
 import './connect.css';
 import { isAbort, toApiError } from '../api/client';
@@ -27,25 +27,25 @@ export const PLATFORMS: readonly Platform[] = [
   { id: 'apple-music', name: 'Apple Music', mark: 'A', why: '유료 개발자 계정 필요', file: true },
   { id: 'spotify', name: 'Spotify', mark: 'S', why: 'Premium·앱 심사 필요', file: true },
   { id: 'youtube-music', name: 'YouTube Music', mark: 'Y', why: '공식 API 없음', file: true },
-  { id: 'melon', name: '멜론', mark: '멜', why: '공개 API 없음' },
-  { id: 'genie', name: '지니', mark: '지', why: '공개 API 없음' },
-  { id: 'flo', name: 'FLO', mark: 'F', why: '공개 API 없음' },
-  { id: 'bugs', name: '벅스', mark: '벅', why: '공개 API 없음' },
+  { id: 'melon', name: '멜론', mark: '멜', why: '가져올 방법 없음' },
+  { id: 'genie', name: '지니', mark: '지', why: '가져올 방법 없음' },
+  { id: 'flo', name: 'FLO', mark: 'F', why: '가져올 방법 없음' },
+  { id: 'bugs', name: '벅스', mark: '벅', why: '가져올 방법 없음' },
   { id: 'deezer', name: 'Deezer', mark: 'D', why: 'API 이용 막힘' },
   { id: 'lastfm', name: 'Last.fm', mark: 'L', why: '유료 Pro 계정 필요' },
 ];
 
 export const CONNECT_TEXTS = {
-  title: '음악 플랫폼 연동',
+  title: '들은 기록 가져오기',
   note: '다른 서비스에서 들은 기록을 가져와 추천에 반영해요. ListenBrainz는 사용자 이름으로, Spotify·YouTube Music·Apple Music은 내려받은 파일로 가져와요.',
   listLabel: '연동할 플랫폼',
   soon: '준비 중',
   unsupported: '이 서버에서는 쓸 수 없어요',
-  off: '연결 안 됨',
+  off: '이름으로 가져오기',
   on: '연결됨',
   about: 'ListenBrainz에 공개된 최근 들은 기록 300번에서 노래를 찾아, 최근 것부터 최대 100번을 가져와요. 사용자 이름은 ListenBrainz에만 전달되고, 가져온 기록은 이 브라우저에만 저장돼요. ListenBrainz에는 아무것도 올리지 않아요. 찾은 노래의 번호는 여기서 누른 노래처럼 추천을 받을 때 들은 순서대로 TUNE 서버로 보내요. 연결한 동안 리캡은 ListenBrainz에 기록된 것으로 만들어요.',
   label: 'ListenBrainz 사용자 이름',
-  import: '들은 기록 가져오기',
+  import: '가져오기',
   working: 'ListenBrainz에서 들은 기록을 받고 노래를 찾고 있어요.',
   workingLong: '조금 더 걸리고 있어요. 30초 안에 끝나요.',
   progress: '가져오는 중',

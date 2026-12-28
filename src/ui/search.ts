@@ -16,8 +16,15 @@ const MAX_ARTISTS = 3;
 const MAX_ARTIST_SONGS = 10;
 /** An artist was searched and fewer songs of it than this were found: its most listened songs are asked for. */
 const FEW_SONGS = 3;
+/** So long after the first rows of a query their places are fixed: a later answer only adds rows below them, at most so many. */
+export const SETTLE_MS = 1500;
+const MAX_LATE = 4;
+/** So long the small line says that more is looked for. Slower answers are still taken. */
+export const MORE_MS = 8000;
 
 const SEARCHING = '찾고 있어요';
+/** Below rows that are there already. */
+const MORE = '더 찾는 중';
 const NOTHING = '찾는 노래가 없어요. 가수 이름을 함께 입력해 보세요.';
 /** Only for a server that cannot be reached; a server that answered with an error is running. */
 const FAILED_OFFLINE = `검색하지 못했어요. ${checkHint()}`;
@@ -79,7 +86,7 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
   });
   const list = h('ul', { id: 'search-list', role: 'listbox', 'aria-label': '검색 결과' });
   const empty = h('p', { class: 'search-empty' });
-  const more = h('p', { class: 'search-more' }, SEARCHING);
+  const more = h('p', { class: 'search-more' }, MORE);
   const status = h('span', { class: 'sr-only', role: 'status' });
   const popup = h('div', { class: 'search-popup', hidden: true }, list, empty, more);
   const how = h('span', { id: 'search-how', hidden: true }, SEARCH_TEXTS.how);
@@ -97,6 +104,12 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
   let asked = 0;
   /** The first picture of a new query starts with the first row; later ones keep what is highlighted. */
   let fresh = true;
+  /** The first rows of this query are there. */
+  let settling = false;
+  /** How many rows stood when their places were fixed; null before that. */
+  let settled: number | null = null;
+  /** MORE_MS have passed. */
+  let quiet = false;
   let controller: AbortController | null = null;
   let timers: ReturnType<typeof setTimeout>[] = [];
 
@@ -106,11 +119,15 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
     timers.forEach(clearTimeout);
     timers = [];
     waiting = new Set();
+    settling = false;
+    settled = null;
+    quiet = false;
   }
 
   const active = () => rows.findIndex((row) => row.key === activeKey);
 
-  function highlight(): void {
+  /** scroll: not for a late answer, which leaves the list where the person scrolled it. */
+  function highlight(scroll = true): void {
     const at = active();
     [...list.children].forEach((row, i) => {
       row.firstElementChild!.setAttribute('aria-selected', String(i === at));
@@ -118,7 +135,17 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
     });
     const row = list.children[at];
     setAttrs(input, { 'aria-activedescendant': row?.firstElementChild!.id ?? null });
-    row?.scrollIntoView?.({ block: 'nearest' });
+    if (scroll) row?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** Only a text that changed: writing the same one again could be read again. */
+  function say(text: string): void {
+    if (status.textContent !== text) status.textContent = text;
+  }
+
+  function summary(): string {
+    const count = (kind: Row['kind']) => rows.filter((row) => row.kind === kind).length;
+    return `검색 결과 ${[count('artist') && `가수 ${count('artist')}팀`, count('song') && `노래 ${count('song')}곡`].filter(Boolean).join(', ')}`;
   }
 
   function createRow(i: number): HTMLElement {
@@ -152,12 +179,13 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
     list.hidden = !rows.length;
     empty.hidden = rows.length > 0;
     empty.textContent = message;
-    more.hidden = !rows.length || !busy;
-    status.textContent = busy ? SEARCHING : rows.length
-      ? `검색 결과 ${[rows.filter((r) => r.kind === 'artist').length && `가수 ${rows.filter((r) => r.kind === 'artist').length}팀`, `노래 ${rows.filter((r) => r.kind === 'song').length}곡`].filter(Boolean).join(', ')}` : message;
+    more.hidden = !rows.length || !busy || quiet;
+    // Said once when the places are fixed and once at the end, not for every answer.
+    if (!busy) say(rows.length ? summary() : message);
+    else if (settled === null || !rows.length) say(SEARCHING);
     popup.hidden = false;
     input.setAttribute('aria-expanded', 'true');
-    highlight();
+    highlight(settled === null);
   }
 
   /**
@@ -173,10 +201,22 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
     if (isArtist && found.length < FEW_SONGS && !waiting.size && extra === null) askMore(artists[0]!.id);
     const songs = unique([...found, ...(extra ?? [])]).slice(0, MAX_SONGS).map(songRow);
     const people = artists.map(({ id, name }): Row => ({ key: `artist:${id}`, kind: 'artist', id, title: name, artist: '' }));
-    rows = first === 'songs' ? [...songs, ...people] : isArtist ? [people[0]!, ...songs, ...people.slice(1)] : [...people, ...songs];
+    const ordered = first === 'songs' ? [...songs, ...people] : isArtist ? [people[0]!, ...songs, ...people.slice(1)] : [...people, ...songs];
+    if (settled === null) rows = ordered;
+    else rows = [...rows, ...ordered.filter(({ key }) => !rows.some((row) => row.key === key))].slice(0, settled + MAX_LATE);
+    if (rows.length && !settling) {
+      settling = true;
+      timers.push(setTimeout(settle, SETTLE_MS));
+    }
     const busy = waiting.size > 0;
     const allFailed = failed.size === asked;
     paint(busy ? SEARCHING : allFailed ? ([...failed.values()].every((code) => code === 'offline') ? FAILED_OFFLINE : FAILED) : NOTHING, busy);
+  }
+
+  function settle(): void {
+    if (!rows.length) return;
+    settled = rows.length;
+    if (waiting.size) say(summary());
   }
 
   /** Only after everything else has answered, so that the first results come as fast as ever. */
@@ -231,6 +271,10 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
         });
       }, delay));
     }
+    timers.push(setTimeout(() => {
+      quiet = true;
+      more.hidden = true;
+    }, MORE_MS));
     // What was shown stays until the first answer; a window that is still empty says so.
     if (!rows.length) paint(SEARCHING, true);
     else popup.hidden = false;

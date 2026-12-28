@@ -286,7 +286,7 @@ describe('the panel', () => {
   it('names the taste as the source, with the genre or artist behind it', async () => {
     await startSignedUp();
     await tap(card(S.s00));
-    expect($('.why').textContent).toBe('가장 크게 기여한 곳은 가입할 때 고른 취향 (100%)BTS를 좋아해서 고른 취향 곡이에요.');
+    expect($('.why').textContent).toBe('가장 큰 영향을 준 것은 가입할 때 고른 취향 (100%)BTS를 좋아해서 고른 취향 곡이에요.');
     expect($('.steps li').textContent).toContain('나와 바로 이어진 취향 곡이에요');
     await tap(card(S.s07));
     await tap(card(S.s03));

@@ -23,7 +23,7 @@ const problem = () => section().querySelector('.field-error')!.textContent;
 const visible = (selector: string) => all(selector).filter((e) => !e.closest('[hidden]'));
 const linkOf = () => JSON.parse(localStorage.getItem(STORAGE_KEY)!).link as { platform: string; user: string; listens: { id: string }[]; services: string[] } | undefined;
 const pools = (api: FakeApi) => api.of('pool').map((c) => (c.args[0] as { history: string[] }).history);
-const openConnect = async () => { $('.avatar').click(); byText('연동하기').click(); await flush(); };
+const openConnect = async () => { $('.avatar').click(); byText('들은 기록 가져오기').click(); await flush(); };
 
 function withFiles() {
   const api = fakeApi();

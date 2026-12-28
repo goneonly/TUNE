@@ -48,8 +48,8 @@ describe('an import', () => {
     const shown = () => [$('.balance').textContent, looks('rec').join()];
     const before = shown();
     api.hold.add('pool');
-    byText('연동하기')?.click();
-    all('[role="menuitem"]').find((b) => b.textContent === '연동하기')!.click();
+    byText('들은 기록 가져오기')?.click();
+    all('[role="menuitem"]').find((b) => b.textContent === '들은 기록 가져오기')!.click();
     $('dialog.connect button.platform-option').click();
     const input = $<HTMLInputElement>('#connect-lb-user');
     input.value = 'test-listener';

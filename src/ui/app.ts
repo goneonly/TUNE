@@ -10,6 +10,7 @@ import { createFinalPick } from './carousel';
 import { CATEGORY_TEXTS, createCategoryBar } from './category';
 import { createConnectDialog } from './connect';
 import { h, setAttrs } from './dom';
+import { phonePlace } from './notice-place';
 import { adopt, arrange, idsOf, listenTo, putBack, without, withoutSong, type Listen, type Listens } from './history';
 import { emptied, listensOf, type Link } from './listens';
 import { mainGenres, type GenreGroup } from '../core/groups';
@@ -322,6 +323,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   tree.el.append(finalPick.button);
   /** The play bar (playbar.ts). Made after the panel, whose preview player it shows; null without previews. */
   let playBar: PlayBar | null = null;
+  let barShown = false;
   /** The song whose start was last announced, so that the ticks of the same preview are not announced again. */
   let announcedPreview: string | null = null;
   /**
@@ -415,7 +417,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   });
   const menu = createMenu([
     { text: '내 취향 보기', onPick: () => { backToNow(); showMe(); bringPanel(); panel.focus(); } },
-    { text: '연동하기', onPick: () => connect.open() },
+    { text: '들은 기록 가져오기', onPick: () => connect.open() },
     { text: PLATFORM_MENU_TEXT, onPick: () => platforms.open() },
     { text: RECAP_TEXTS.menu, onPick: () => recapView.open() },
     { text: '취향 다시 고르기', onPick: retake },
@@ -508,15 +510,37 @@ export function startApp(root: HTMLElement, api: Api): void {
 
   /**
    * A notice stands in place of the sentence below the graph: nothing can be pressed there. On a phone that sentence is often further
-   * down: then it stands above '최종 선택' while that is in view. Otherwise style.css has a place for it.
+   * down: notice-place.ts looks for another free place. Otherwise style.css has a place for it.
    */
   function placeNotices(): void {
-    const free = app.hidden || app.inert ? null : noticePlace();
+    const free = app.hidden || app.inert ? null : isNarrow() ? narrowPlace() : noticePlace();
     setAttrs(notices, { 'data-placed': free !== null });
     if (!free) return;
     notices.style.setProperty('--notice-left', `${free.left}px`);
     notices.style.setProperty('--notice-width', `${free.width}px`);
     notices.style.setProperty('--notice-bottom', `${window.innerHeight - free.bottom}px`);
+  }
+  function narrowPlace(): ReturnType<typeof phonePlace> {
+    const top = app.querySelector('header')!;
+    const name = top.querySelector('.brand button')!.getBoundingClientRect();
+    const field = search.getBoundingClientRect();
+    const graph = tree.el.getBoundingClientRect();
+    if (!graph.width || (notice.el.hidden && problem.el.hidden)) return null;
+    // Measured as it will look: the compact form belongs to the place.
+    setAttrs(notices, { 'data-placed': true });
+    const pressed = [...app.querySelectorAll('main :is(a, button, input, select, summary, [tabindex="0"])')].filter((el) => !tree.el.contains(el));
+    return phonePlace({
+      width: document.documentElement.clientWidth,
+      height: window.innerHeight,
+      gap: { left: name.right + NOTICE_GAP, right: menu.el.getBoundingClientRect().left - NOTICE_GAP, top: top.getBoundingClientRect().top + 4, bottom: field.top - 4 },
+      rowLeft: NOTICE_GAP,
+      taken: [top, tree.el, finalPick.button, ...(playBar ? [playBar.el] : []), ...pressed].map((el) => el.getBoundingClientRect()).filter(({ width }) => width > 0),
+      graph,
+      heightAt(width) {
+        notices.style.setProperty('--notice-width', `${width}px`);
+        return notices.offsetHeight;
+      },
+    });
   }
   function noticePlace(): { left: number; width: number; bottom: number } | null {
     const row = (rewind.on ? rewind.el : belowTree).getBoundingClientRect();
@@ -525,13 +549,12 @@ export function startApp(root: HTMLElement, api: Api): void {
     if (!row.width) return null;
     const button = finalPick.button.getBoundingClientRect();
     // On a wide screen the button stands in the graph: a notice that is higher than its row must not reach it.
-    const beside = button.bottom < row.top && !isNarrow() ? button.left - row.left - 3 * NOTICE_GAP : row.width - 2 * NOTICE_GAP;
+    const beside = button.bottom < row.top ? button.left - row.left - 3 * NOTICE_GAP : row.width - 2 * NOTICE_GAP;
     const left = row.left + NOTICE_GAP;
     if (rewind.on) return sees(row.top) ? { left, width: beside, bottom: row.top - NOTICE_GAP } : null;
     const alone = legend.getBoundingClientRect().top >= words.bottom;
     const bottom = alone ? words.bottom + 2 : row.bottom;
-    if (sees(bottom)) return { left, width: alone ? beside : legend.getBoundingClientRect().left - left - NOTICE_GAP, bottom };
-    return isNarrow() && sees(button.top - NOTICE_GAP) ? { left, width: row.width - 2 * NOTICE_GAP, bottom: button.top - NOTICE_GAP } : null;
+    return sees(bottom) ? { left, width: alone ? beside : legend.getBoundingClientRect().left - left - NOTICE_GAP, bottom } : null;
   }
   window.addEventListener('resize', placeNotices);
   window.addEventListener('scroll', () => { if (!notice.el.hidden || !problem.el.hidden) placeNotices(); }, { passive: true });
@@ -1593,6 +1616,11 @@ export function startApp(root: HTMLElement, api: Api): void {
       canPrevious: at > 0,
       canNext: at >= 0 && at < order.length - 1,
     });
+    // On a phone the bar comes to the bottom of the window with the first preview, and leaves it with the last.
+    if (barShown !== !!now) {
+      barShown = !!now;
+      if (!notice.el.hidden || !problem.el.hidden) placeNotices();
+    }
     if (!now) announcedPreview = null;
     else if (now.state === 'playing' && announcedPreview !== now.id && known) {
       announcedPreview = now.id;

@@ -23,7 +23,7 @@ export interface Taste {
   /** Key: artist id (any artist in Song.artists counts). Ids that no song has are ignored. At most MAX_ARTISTS. */
   artists: Record<ArtistId, Strength>;
   eras: EraId[];
-  /** Small genres below the chosen big ones (small-genres.ts). Optional: without any, everything is as if there were none. Stays in the browser. */
+  /** Small genres below the chosen big ones (small-genres.ts). Optional: without any, everything is as if there were none. Sent to the TUNE server with the pool request, never to outside services. */
   small?: readonly SmallGenreId[];
 }
 

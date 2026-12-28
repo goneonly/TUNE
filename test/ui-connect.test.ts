@@ -15,7 +15,7 @@ const tile = () => $<HTMLButtonElement>('dialog.connect button.platform-option')
 const input = () => $<HTMLInputElement>('#connect-lb-user');
 const openConnect = async () => {
   $('.avatar').click();
-  byText('연동하기').click();
+  byText('들은 기록 가져오기').click();
   await flush();
 };
 const key = (target: Element, name: string, shift = false) =>
@@ -54,15 +54,15 @@ const pools = (api: FakeApi) => api.of('pool').map((c) => (c.args[0] as { histor
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
 
-describe('연동하기', () => {
+describe('들은 기록 가져오기', () => {
   it('sits right after 내 취향 보기 and focuses the ListenBrainz tile', async () => {
     const { api } = withImport();
     await startSignedUp([], true, api);
-    expect(all('[role="menuitem"]').map((b) => b.textContent).slice(0, 2)).toEqual(['내 취향 보기', '연동하기']);
+    expect(all('[role="menuitem"]').map((b) => b.textContent).slice(0, 2)).toEqual(['내 취향 보기', '들은 기록 가져오기']);
     expect(dialog().hasAttribute('open')).toBe(false);
     await openConnect();
     expect(dialog().hasAttribute('open')).toBe(true);
-    expect($('#connect-title').textContent).toBe('음악 플랫폼 연동');
+    expect($('#connect-title').textContent).toBe('들은 기록 가져오기');
     expect($('#connect-text').textContent).toBe(CONNECT_TEXTS.note);
     expect(document.activeElement).toBe(tile());
   });
@@ -431,7 +431,7 @@ describe('연동하기', () => {
       key(document.activeElement!, 'Tab');
       order.push(document.activeElement!.id || document.activeElement!.textContent!);
     }
-    expect(order).toEqual(['닫기', 'LBListenBrainz연결 안 됨', 'connect-lb-user', '취소', '닫기']);
+    expect(order).toEqual(['닫기', 'LBListenBrainz이름으로 가져오기', 'connect-lb-user', '취소', '닫기']);
   });
 
   it('Escape, 닫기 and the backdrop close it', async () => {

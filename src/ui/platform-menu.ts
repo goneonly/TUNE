@@ -1,6 +1,6 @@
 /**
  * '음악 플랫폼' in the profile menu: where a recommendation card opens a song (platform.ts).
- * Only the available platforms can be chosen; the others are greyed out like in '연동하기' (connect.ts).
+ * Only the available platforms can be chosen; the others are greyed out like in '들은 기록 가져오기' (connect.ts).
  * The choice is kept in the profile in this browser and never sent to the server (tasteOf leaves it out).
  */
 import './connect.css';
@@ -48,7 +48,7 @@ export function createPlatformDialog({ current, onChoose, returnTo }: PlatformDi
   const done = h('button', { type: 'button', class: 'secondary' }, '닫기');
   const el = h('dialog', { class: 'dialog platform-dialog', 'aria-labelledby': 'platform-title', 'aria-describedby': 'platform-text' },
     h('h2', { id: 'platform-title' }, '음악 플랫폼 선택'),
-    h('p', { id: 'platform-text', class: 'connect-note' }, '추천 카드를 누르면 이 플랫폼에서 열려요.'),
+    h('p', { id: 'platform-text', class: 'connect-note' }, '‘최종 선택’에서 카드를 누르면 노래가 이 플랫폼에서 열려요.'),
     group,
     h('div', { class: 'dialog-buttons platform-buttons' }, done));
 

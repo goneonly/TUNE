@@ -1,4 +1,4 @@
-/* '음악 플랫폼 연동' (connect.ts). A platform that cannot be used yet is grey and does not react. */
+/* '들은 기록 가져오기' (connect.ts). A platform that cannot be used yet is grey and does not react. */
 .dialog.connect { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
 .connect-note { color: var(--muted); }
 
