@@ -33,8 +33,10 @@ const line = (links: Link[], a: string, b: string) => links.find((l) => (l.a ===
 describe('without learned values', () => {
   it('gives exactly the results from before Dataset.learned existed', () => {
     // Calculated with src/core/graph.ts of commit 8ce0666.
-    const hash = createHash('sha256').update(JSON.stringify(everything(real))).digest('hex');
-    expect(hash).toBe('73fc3db9ae9a685b1263b83e72864a70020b1859e8744dc5b3dd324e815fad68');
+    // Ten digits: the last ones differ between a Mac and the Linux of GitHub.
+    const text = JSON.stringify(everything(real), (_, x) => (typeof x === 'number' ? Number(x.toPrecision(10)) : x));
+    const hash = createHash('sha256').update(text).digest('hex');
+    expect(hash).toBe('2f2247caa13e72e0fbca3db7e3b931ce9091268dcff964c0183954f63f9fb90b');
   });
 
   it('is the same with share 0, with no pairs, and with pairs of unknown songs', () => {
