@@ -1,9 +1,10 @@
 // Imports the public listens of a ListenBrainz user and matches them to songs of the catalog
 // (docs/impl/D-platform-connect.md). Nothing about the user is stored or logged here: the user name only
-// goes into the one request to ListenBrainz, and the result goes back to the browser.
+// goes into the one request to ListenBrainz, and the result goes back to the browser. The songs of a history file
+// (docs/impl/v3/a-history-file.md) come as names only and are matched in the same way.
 import { mainArtist, plain, plainTitle } from '../scripts/select.mjs';
 import { ID_PATTERN } from '../src/api/types.ts';
-import type { ImportResponse, ImportedListen, LinkPlatform, SongBrief } from '../src/api/types.ts';
+import type { ImportResponse, ImportedListen, LinkPlatform, MatchResponse, NamedTrack, SongBrief } from '../src/api/types.ts';
 import type { Catalog } from './catalog.ts';
 import { ACR_BATCH, IMPORT_DEADLINE_MS, IMPORT_LOOKUPS, IMPORT_MAX_LISTENS, IMPORT_SCAN, LABS, LB } from './config.ts';
 import { coverKnown } from './covers.ts';
@@ -16,10 +17,17 @@ export const CONNECT_MESSAGES = {
   userNotFound: 'ListenBrainz에서 이 사용자를 찾지 못했어요. 이름을 확인해 주세요.',
   private: '이 사용자의 들은 기록은 공개되어 있지 않아요.',
   busy: '이미 기록을 가져오고 있어요. 끝난 뒤에 다시 시도해 주세요.',
+  crowded: '지금 기록을 가져오는 사람이 많아요. 잠시 뒤에 다시 시도해 주세요.',
   rateLimited: 'ListenBrainz가 지금 요청을 받지 않아요. 잠시 뒤에 다시 시도해 주세요.',
   unavailable: 'ListenBrainz에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.',
   timeout: '기록을 가져오는 데 너무 오래 걸려요. 잠시 뒤에 다시 시도해 주세요.',
 } as const;
+
+/** Files matched at the same time, for everybody and for one visitor: a school behind one address must not wait for one of its own for long. */
+export const MATCHES_AT_ONCE = 6;
+export const MATCHES_PER_VISITOR = 3;
+/** Looking for names in the store pauses after this long, so that other requests are answered in between. */
+const LOOK_MS = 25;
 
 /** A failure with the status and the Korean message the route sends as it is. */
 export class ConnectError extends Error {
@@ -38,7 +46,11 @@ export interface RawListen { at: number; title: string; artist: string; mbid: st
 
 export interface ConnectService {
   importListens(platform: LinkPlatform, user: string, signal: AbortSignal): Promise<ImportResponse>;
+  /** Songs for the names from a history file. `visitor` is only counted while the request runs. */
+  matchTracks(tracks: readonly NamedTrack[], visitor: string, signal: AbortSignal): Promise<MatchResponse>;
 }
+
+interface Track { key: string; title: string; artist: string; mbid: string | null }
 
 export interface ConnectOptions {
   catalog: Catalog;
@@ -78,6 +90,8 @@ export function parseListens(answer: unknown): RawListen[] {
 export function createConnectService({ catalog, upstream, deadline = (ms) => AbortSignal.timeout(ms) }: ConnectOptions): ConnectService {
   const { db } = catalog;
   let running = false;
+  /** Visitors whose file is being matched, once per request. */
+  const matching: string[] = [];
   /** A song that can be used: its information has come and the service knows it. */
   const usable = (row: SongRow | undefined) => !!row && row.meta_at !== null && row.meta_missing === 0;
 
@@ -124,6 +138,60 @@ export function createConnectService({ catalog, upstream, deadline = (ms) => Abo
     return { found, failed };
   }
 
+  /** Song ids for different tracks, by key. The tracks looked up by name (at most `lookups`) are the first ones. */
+  async function resolveTracks(tracks: readonly Track[], lookups: number, signal: AbortSignal, stop: AbortSignal) {
+    let degraded = false;
+    const resolved = new Map<string, string>();
+    const load = async (ids: string[]) => {
+      if (!ids.length) return;
+      try { await catalog.loadSongs(ids, 'user', stop); } catch { degraded = true; }
+    };
+
+    // 1. The ids the platform gave.
+    const named = [...new Set(tracks.flatMap((t) => (t.mbid ? [t.mbid] : [])))];
+    await load(named);
+    const rows = db.getSongs(named);
+    for (const track of tracks) if (track.mbid && usable(rows.get(track.mbid))) resolved.set(track.key, track.mbid);
+
+    // 2. The store, by plain title and main artist. 3. Labs, by name, at most `lookups` tracks.
+    const later: { key: string; id: string }[] = [];
+    const ask: { key: string; title: string; artist: string }[] = [];
+    // Each look reads through the whole store: 300 of them in one go would keep everybody else waiting for seconds.
+    let since = performance.now();
+    for (const track of tracks) {
+      if (resolved.has(track.key)) continue;
+      if (performance.now() - since > LOOK_MS) {
+        await new Promise((resolve) => setImmediate(resolve));
+        since = performance.now();
+        if (stop.aborted) break;
+      }
+      const row = matchLocal(track.title, track.artist);
+      if (row && usable(row)) resolved.set(track.key, row.id);
+      else if (row) later.push({ key: track.key, id: row.id });
+      else if (ask.length < lookups) ask.push(track);
+    }
+    if (ask.length && !stop.aborted) {
+      const { found, failed } = await lookupNames(ask, stop);
+      if (failed) degraded = true;
+      for (const [key, id] of found) later.push({ key, id });
+    }
+    await load([...new Set(later.map((entry) => entry.id))]);
+    const laterRows = db.getSongs(later.map((entry) => entry.id));
+    for (const { key, id } of later) if (!resolved.has(key) && usable(laterRows.get(id))) resolved.set(key, id);
+    if (stop.aborted && !signal.aborted) degraded = true;
+    if (signal.aborted) throw new UpstreamError('aborted', 'aborted');
+    return { resolved, degraded };
+  }
+
+  function briefs(ids: readonly string[]): SongBrief[] {
+    const rows = db.getSongs([...ids]);
+    const now = catalog.now();
+    return ids.flatMap((id) => {
+      const row = rows.get(id);
+      return row ? [{ id, title: row.title, artist: row.artist, ...(coverKnown(row, now) ? { cover: true } : {}) }] : [];
+    });
+  }
+
   async function importListens(platform: LinkPlatform, user: string, signal: AbortSignal): Promise<ImportResponse> {
     if (platform !== 'listenbrainz') throw new ConnectError(404, 'unknown_platform', CONNECT_MESSAGES.unknownPlatform);
     if (running) throw new ConnectError(429, 'busy', CONNECT_MESSAGES.busy);
@@ -142,46 +210,14 @@ export function createConnectService({ catalog, upstream, deadline = (ms) => Abo
       if (raw.length === 0) return { listens: [], songs: [], found: 0, missed: 0, scanned: 0, degraded: false };
 
       // Different tracks, newest listen first. The newest listen that names an id gives the track its id.
-      const tracks = new Map<string, { key: string; title: string; artist: string; mbid: string | null }>();
+      const tracks = new Map<string, Track>();
       for (const listen of raw) {
         const key = trackKey(listen.title, listen.artist);
         const track = tracks.get(key);
         if (!track) tracks.set(key, { key, title: listen.title, artist: listen.artist, mbid: listen.mbid });
         else if (!track.mbid && listen.mbid) track.mbid = listen.mbid;
       }
-      let degraded = false;
-      const resolved = new Map<string, string>();
-      const load = async (ids: string[]) => {
-        if (!ids.length) return;
-        try { await catalog.loadSongs(ids, 'user', stop); } catch { degraded = true; }
-      };
-
-      // 1. The ids the platform gave.
-      const named = [...new Set([...tracks.values()].flatMap((t) => (t.mbid ? [t.mbid] : [])))];
-      await load(named);
-      const rows = db.getSongs(named);
-      for (const track of tracks.values()) if (track.mbid && usable(rows.get(track.mbid))) resolved.set(track.key, track.mbid);
-
-      // 2. The store, by plain title and main artist. 3. Labs, by name, at most IMPORT_LOOKUPS tracks.
-      const later: { key: string; id: string }[] = [];
-      const ask: { key: string; title: string; artist: string }[] = [];
-      for (const track of tracks.values()) {
-        if (resolved.has(track.key)) continue;
-        const row = matchLocal(track.title, track.artist);
-        if (row && usable(row)) resolved.set(track.key, row.id);
-        else if (row) later.push({ key: track.key, id: row.id });
-        else if (ask.length < IMPORT_LOOKUPS) ask.push(track);
-      }
-      if (ask.length && !stop.aborted) {
-        const { found, failed } = await lookupNames(ask, stop);
-        if (failed) degraded = true;
-        for (const [key, id] of found) later.push({ key, id });
-      }
-      await load([...new Set(later.map((entry) => entry.id))]);
-      const laterRows = db.getSongs(later.map((entry) => entry.id));
-      for (const { key, id } of later) if (!resolved.has(key) && usable(laterRows.get(id))) resolved.set(key, id);
-      if (stop.aborted && !signal.aborted) degraded = true;
-      if (signal.aborted) throw new UpstreamError('aborted', 'aborted');
+      const { resolved, degraded } = await resolveTracks([...tracks.values()], IMPORT_LOOKUPS, signal, stop);
 
       // The window: newest first, until IMPORT_MAX_LISTENS listens matched.
       const taken: ImportedListen[] = [];
@@ -195,17 +231,33 @@ export function createConnectService({ catalog, upstream, deadline = (ms) => Abo
       }
       const listens = taken.reverse().filter((listen, i, all) => listen.id !== all[i - 1]?.id);
       const ids = [...new Set(listens.map((listen) => listen.id))];
-      const songRows = db.getSongs(ids);
-      const now = catalog.now();
-      const songs: SongBrief[] = ids.flatMap((id) => {
-        const row = songRows.get(id);
-        return row ? [{ id, title: row.title, artist: row.artist, ...(coverKnown(row, now) ? { cover: true } : {}) }] : [];
-      });
-      return { listens, songs, found: ids.length, missed: missedKeys.size, scanned: raw.length, degraded };
+      return { listens, songs: briefs(ids), found: ids.length, missed: missedKeys.size, scanned: raw.length, degraded };
     } finally {
       running = false;
     }
   }
 
-  return { importListens };
+  async function matchTracks(tracks: readonly NamedTrack[], visitor: string, signal: AbortSignal): Promise<MatchResponse> {
+    if (matching.filter((other) => other === visitor).length >= MATCHES_PER_VISITOR || matching.length >= MATCHES_AT_ONCE) {
+      throw new ConnectError(429, 'busy', CONNECT_MESSAGES.crowded);
+    }
+    matching.push(visitor);
+    try {
+      const stop = AbortSignal.any([signal, deadline(IMPORT_DEADLINE_MS)]);
+      const keys = tracks.map(({ title, artist }) => trackKey(title, artist));
+      const different = new Map<string, Track>();
+      tracks.forEach(({ title, artist, mbid }, i) => {
+        const key = keys[i]!;
+        const track = different.get(key);
+        if (!track) different.set(key, { key, title, artist, mbid: mbid ?? null });
+        else track.mbid ??= mbid ?? null;
+      });
+      const { resolved, degraded } = await resolveTracks([...different.values()], tracks.length, signal, stop);
+      return { ids: keys.map((key) => resolved.get(key) ?? null), songs: briefs([...new Set(resolved.values())]), degraded };
+    } finally {
+      matching.splice(matching.indexOf(visitor), 1);
+    }
+  }
+
+  return { importListens, matchTracks };
 }

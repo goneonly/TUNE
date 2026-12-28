@@ -18,6 +18,8 @@ const TOLERANCE = 1e-6;
 const CANDIDATES = 30;
 const MIN_TASTE_WEIGHT = 0.2;
 export const PICKS = 5;
+/** With a small genre chosen, the picks of one artist: few artists stand for it, and one of them would fill the list. */
+const PICKS_PER_ARTIST = 2;
 
 /** Listened song -> influence. The latest listen has elapsed = 1; repeats add up. */
 export function listenInfluence(history: readonly string[], d: number): Map<string, number> {
@@ -77,10 +79,11 @@ function walkScores(moves: readonly Step[][], start: ReadonlyMap<number, number>
  * history must already be clean (see cleanHistory). signUp is the taste vector behind tasteSongs.
  * feedback: the user's adjustments of earlier recommendations (live catalog docs 14).
  * genre: recommends only songs of this genre; every score stays what it is without it.
+ * artistOf: the main artist of a song; when given, no artist gets more than PICKS_PER_ARTIST places as long as there are others.
  */
 export function recommend(
   graph: Graph, signUp: TagVector, tasteSongs: TasteSong[], history: readonly string[], settings: Settings,
-  feedback: Feedback = NO_FEEDBACK, genre: GenreId | null = null,
+  feedback: Feedback = NO_FEEDBACK, genre: GenreId | null = null, artistOf: ((id: string) => string) | null = null,
 ): Result {
   const { alpha, d, lambda } = settings;
   const { ids, index } = graph;
@@ -158,7 +161,7 @@ export function recommend(
     && (last.list ?? null) === genre
     && index.has(lastPair.winner) && index.has(lastPair.loser)
     ? { winner: index.get(lastPair.winner)!, loser: index.get(lastPair.loser)!, rank: Math.min(last.from, last.to) } : null;
-  const recommendations = pickDiverse(graph, candidates, combined, lambda, pairs, pin).map(
+  const recommendations = pickDiverse(graph, candidates, combined, lambda, pairs, pin, artistOf).map(
     ({ song: b, diversity, manual }, i): Recommendation => {
       const id = ids[b]!;
       const parts = sources
@@ -205,7 +208,7 @@ export interface Pin { winner: number; loser: number; rank: number }
  */
 function pickDiverse(
   graph: Graph, candidates: readonly number[], combined: readonly number[], lambda: number,
-  pairs: readonly { winner: string; loser: string }[] = [], pin: Pin | null = null,
+  pairs: readonly { winner: string; loser: string }[] = [], pin: Pin | null = null, artistOf: ((id: string) => string) | null = null,
 ) {
   const { ids, hasTags } = graph;
   const similarity = (a: number, b: number) =>
@@ -236,9 +239,16 @@ function pickDiverse(
     picks.push({ ...scoreOf(song), manual });
     remaining.delete(song);
   };
+  /** "Miles Davis" and "Miles Davis Quintet" are one here. */
+  const sameArtist = (a: string, b: string) => a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
+  /** The artist has all its places. A song that the user put above another keeps its place whatever it is. */
+  const isFull = (song: number) => artistOf !== null && !pairs.some((p) => p.winner === ids[song])
+    && picks.filter((p) => sameArtist(artistOf(ids[p.song]!), artistOf(ids[song]!))).length >= PICKS_PER_ARTIST;
   let pinned = pin !== null && remaining.has(pin.winner) ? pin : null;
   while (picks.length < PICKS && remaining.size > 0) {
-    const scored = [...remaining].filter((song) => !pinned || (song !== pinned.winner && song !== pinned.loser)).map(scoreOf);
+    const waiting = [...remaining].filter((song) => !pinned || (song !== pinned.winner && song !== pinned.loser));
+    const open = waiting.filter((song) => !isFull(song));
+    const scored = (open.length > 0 ? open : waiting).map(scoreOf);
     if (pinned && (picks.length >= pinned.rank - 1 || scored.length === 0)) {
       take(pinned.winner, true);
       take(pinned.loser, true);

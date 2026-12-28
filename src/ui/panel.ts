@@ -6,7 +6,7 @@ import type { PreviewResponse } from '../api/types';
 import {
   FEEDBACK, ME, SETTING_RANGES, type Breakdown, type Recommendation, type RelationKind, type Result, type Settings, type Strength, type TasteSong,
 } from '../core/types';
-import { smallGenreLabel } from '../core/small-genres';
+import { fewOfSmall, smallGenreLabel } from '../core/small-genres';
 import { h, setAttrs, svg, syncRows } from './dom';
 import './feedback.css';
 import './song.css';
@@ -51,11 +51,17 @@ export interface PanelView {
   settings: Settings;
   /** Only stored songs were used, because an outside service had trouble. */
   degraded: boolean;
+  /** Chosen small genres with few songs, and the big genre that filled the list (fewOfSmall); left out when there are none. */
+  few?: ReturnType<typeof fewOfSmall>;
   /** Name of the chosen category (category.ts); null or left out for 종합. */
   category?: string | null;
   /** 취향 되감기 (rewind.ts): the list is one of earlier, to look at only; the line says which. */
   rewound?: string | null;
 }
+
+const names = (labels: string[]) => [...new Set(labels)].join('·');
+const fewSmallText = (few: ReturnType<typeof fewOfSmall>) =>
+  `${names(few.map(({ small }) => smallGenreLabel(small)))} 노래가 아직 적어서 가까운 ${names(few.map(({ big }) => genreLabel(big)))} 노래도 함께 추천했어요.`;
 
 export interface PanelOptions {
   /** '추천 카테고리' (category.ts): stands above '추천 5곡', and only there. */
@@ -182,6 +188,7 @@ export function createPanel(options: PanelOptions) {
   balanceButton.addEventListener('click', options.onMe);
   const list = h('ol', { class: 'recs' });
   const shortage = h('p', { class: 'note' });
+  const fewSmall = h('p', { class: 'note few-small', hidden: true });
   const savedOnly = h('p', { class: 'note degraded', hidden: true }, '저장된 노래만으로 추천했어요.');
 
   const formulaButtons = (['new', 'old'] as const).map((formula) => button('', FORMULA_NAMES[formula], () => options.onFormula(formula)));
@@ -256,7 +263,7 @@ export function createPanel(options: PanelOptions) {
   const openCompare = button('go', '옛 공식과 비교', () => options.onCompare(true));
 
   const listPage = h('section', { class: 'page recommendations' },
-    options.categories ?? null, closeCompare, listTitle, line, balanceButton, list, comparison, shortage, savedOnly, h('div', { class: 'extras' }, options.removed ?? null, settings, openCompare));
+    options.categories ?? null, closeCompare, listTitle, line, balanceButton, list, comparison, shortage, fewSmall, savedOnly, h('div', { class: 'extras' }, options.removed ?? null, settings, openCompare));
   const letGo = () => { listPage.style.removeProperty('--held'); };
   settings.addEventListener('toggle', letGo);
 
@@ -494,6 +501,8 @@ export function createPanel(options: PanelOptions) {
       formulaButtons[i]!.setAttribute('aria-pressed', String(formula === which));
     });
     savedOnly.hidden = !view.degraded;
+    fewSmall.textContent = view.few?.length && !compare && !category ? fewSmallText(view.few) : '';
+    fewSmall.hidden = !fewSmall.textContent;
     shortage.hidden = compare || recs.length >= 5;
     shortage.textContent = category
       ? recs.length ? `추천할 수 있는 ${category} 노래가 ${recs.length}곡뿐이에요.` : `추천할 수 있는 ${category} 노래가 없어요. 다른 카테고리를 고르거나 노래를 더 들어 보세요.`

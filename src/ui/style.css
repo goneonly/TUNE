@@ -148,6 +148,14 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   transform: translateX(-50%);
   pointer-events: none;
 }
+/* In place of the sentence below the graph, or above what can be pressed (app.ts placeNotices): it grows upwards. */
+.app:not([hidden]) ~ .notices[data-placed] {
+  bottom: var(--notice-bottom) !important;
+  left: var(--notice-left);
+  align-items: flex-start;
+  max-width: var(--notice-width);
+  transform: none;
+}
 .signup > .notices {
   position: static;
   z-index: auto;
@@ -224,13 +232,16 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 /* ---- Graph ---- */
 
 .tree-frame { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* What the size of the graph depends on, watched by tree.ts: the frame, and on a phone only its width. */
+.tree-room { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .tree { display: block; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; }
 .tree[data-zoomed] { cursor: grab; }
 .tree[data-zoomed]:active { cursor: grabbing; }
 .tree[data-over] { cursor: pointer; }
 .below-tree { display: flex; flex: none; align-items: center; gap: 8px; min-height: 48px; padding: 8px 16px 8px 24px; border-top: 1px solid var(--hair); }
 .rule { margin-right: auto; color: var(--muted); font-size: 13px; }
-.zoom { display: flex; }
+.below-tree .quiet { white-space: nowrap; }
+.zoom { display: flex; flex: none; }
 .zoom button { white-space: nowrap; min-width: 32px; min-height: 32px; padding: 0 8px; border-radius: 8px; }
 .zoom button:hover:not([aria-disabled="true"]) { background: var(--fill); }
 
@@ -352,8 +363,8 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .song-head { display: flex; gap: 16px; align-items: center; }
 .song-head > div:last-child { min-width: 0; }
 .big-tile .tile { display: block; width: 88px; height: 88px; border-radius: 12px; }
-.song-head h2 { font-size: 22px; }
-.song-head .artist { font-size: 15px; white-space: normal; }
+.song-head h2 { overflow: hidden; padding-bottom: 2px; font-size: 22px; overflow-wrap: normal; text-overflow: ellipsis; }
+.song-head .artist { font-size: 15px; overflow-wrap: normal; white-space: normal; }
 .song-rank { color: var(--accent-strong); font-size: 13px; font-weight: 600; }
 .listen { width: 100%; margin: 16px 0; }
 .why { margin-bottom: 24px; }
@@ -453,7 +464,7 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   transition: width .2s, height .2s, background .2s;
 }
 .slot:hover .bubble { background: var(--fill-hover); }
-.bubble-name { display: -webkit-box; overflow: hidden; max-width: 100%; font-size: 15px; font-weight: 600; line-height: 1.25; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.bubble-name { display: -webkit-box; overflow: hidden; max-width: 100%; font-size: calc(15px * var(--fit, 1)); font-weight: 600; line-height: 1.25; overflow-wrap: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .bubble-mark { margin-top: 2px; font-size: 11px; white-space: nowrap; }
 .slot[data-level="1"] .bubble { width: 120px; height: 120px; color: var(--accent-strong); background: #fff; border-color: var(--accent); }
 .slot[data-level="2"] .bubble { width: 136px; height: 136px; color: #fff; background: var(--accent-strong); }
@@ -483,6 +494,12 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   .signup-content { margin-top: 16px; }
 }
 
+/* The sentence gets a row of its own where the buttons beside it leave too little room. */
+@media (max-width: 1179px) {
+  .below-tree { flex-wrap: wrap; }
+  .rule { width: 100%; }
+}
+
 /* The panel goes under the graph and the page scrolls. */
 @media (max-width: 899px) {
   #app, .app { height: auto; }
@@ -491,6 +508,7 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   .profile { margin-left: auto; }
   main { flex-direction: column; }
   .tree-area, .tree-frame { flex: none; }
+  .tree-room { height: 0; }
   /* One finger scrolls the page, two fingers zoom the graph. */
   .tree { touch-action: pan-x pan-y; }
   .below-tree { flex-wrap: wrap; padding: 8px 16px; }
@@ -510,7 +528,7 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   .bubbles { gap: 4px; }
   .slot { width: 112px; height: 112px; }
   .bubble { width: 92px; height: 92px; padding: 4px; }
-  .bubble-name { font-size: 13px; }
+  .bubble-name { font-size: calc(13px * var(--fit, 1)); }
   .slot[data-level="1"] .bubble { width: 102px; height: 102px; }
   .slot[data-level="2"] .bubble { width: 112px; height: 112px; }
   .signup-bottom { min-height: 88px; padding: 4px 16px 16px; }

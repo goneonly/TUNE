@@ -1,19 +1,24 @@
 // "Use what is stored, fetch what is not" (design doc 5.2). The only place that mixes the store and the services.
 import { plainTitle, regionOf } from '../scripts/select.mjs';
-import { METADATA_BATCH, POPULARITY_BATCH, TTL } from './config.ts';
+import { METADATA_BATCH, POPULARITY_BATCH, PREPARED_LISTS, TTL } from './config.ts';
 import { createStats } from './cache.ts';
 import type { CacheArea, CacheStats } from './cache.ts';
 import { genresFromTags } from './db.ts';
 import type { Db, RawTag, SongInfo, SongRow } from './db.ts';
 import { createSources } from './sources.ts';
-import type { RecordingMetadata, Sources } from './sources.ts';
-import { isAbort } from './upstream.ts';
+import type { ArtistNames } from './same-artist.ts';
+import type { RecordingMetadata, SimilarRow, Sources } from './sources.ts';
+import { isAbort, UpstreamError } from './upstream.ts';
 import type { Priority, Upstream } from './upstream.ts';
 
 export interface SimilarEntry { id: string; score: number }
 
 export interface Catalog {
-  /** ② Songs listened to together with this one, best first. Stored when fresh, else fetched; an old list when fetching fails. */
+  /**
+   * ② Songs listened to together with this one, best first. Stored when fresh, else fetched; an old list when fetching fails.
+   * What work ahead brings is only laid ready: it counts as stored from the moment somebody else asks for it. So a pool is the same with
+   * and without work ahead, only sooner.
+   */
   similar(id: string, priority: Priority, signal?: AbortSignal): Promise<SimilarEntry[]>;
   /** No network. A list of any age, or null when we never had one. */
   cachedSimilar(id: string): SimilarEntry[] | null;
@@ -26,12 +31,19 @@ export interface Catalog {
   /** ③ Similar artists, most similar first. */
   similarArtists(artistId: string, priority: Priority, signal?: AbortSignal): Promise<string[]>;
 
+  /** How many requests of the priority 'ahead' may still go out. pool.ts sets it for every round of work ahead; none without it. */
+  ahead: { left: number };
+
   /** The rest of the server reads and writes the same store and calls the same services. */
   db: Db;
   sources: Sources;
   now(): number;
   /** Songs that stand for a genre (bootstrap.json), best first. */
   genreSeeds: Record<string, string[]>;
+  /** The shipped songs of each small genre (small-seeds.ts), best first. */
+  smallSeeds: Record<string, string[]>;
+  /** The names of the shipped artists (same-artist.ts). */
+  artistNames: ArtistNames;
   /** Hit, stale and miss counters (server/cache.ts), shared with search, previews and covers. */
   stats: CacheStats;
 }
@@ -41,6 +53,8 @@ export interface CatalogOptions {
   upstream: Upstream;
   now?: () => number;
   genreSeeds?: Record<string, string[]>;
+  smallSeeds?: Record<string, string[]>;
+  artistNames?: ArtistNames;
   stats?: CacheStats;
 }
 
@@ -78,8 +92,8 @@ const aborted = () => new DOMException('aborted', 'AbortError');
 
 /**
  * Batched requests for many ids (④ and ⑤) where one id is never asked for twice at the same time: an id that is
- * already on its way is waited for instead. A user request does not wait for a background one (that one may sit
- * behind other background requests); it asks itself.
+ * already on its way is waited for instead. A user request does not wait for another kind (that one may sit
+ * behind other requests); it asks itself.
  */
 function createBatchLoader(size: number, fetchBatch: (batch: string[], priority: Priority, signal?: AbortSignal) => Promise<void>) {
   const jobs = new Map<string, { done: Promise<void>; priority: Priority }>();
@@ -89,7 +103,7 @@ function createBatchLoader(size: number, fetchBatch: (batch: string[], priority:
     const own: string[] = [];
     for (const id of ids) {
       const job = join ? jobs.get(id) : undefined;
-      if (job && (priority === 'background' || job.priority === 'user')) joined.push(job.done);
+      if (job && (priority !== 'user' || job.priority === 'user')) joined.push(job.done);
       else own.push(id);
     }
     let failure: unknown;
@@ -108,8 +122,15 @@ function createBatchLoader(size: number, fetchBatch: (batch: string[], priority:
   return { run, busy: (id: string) => jobs.has(id) };
 }
 
-export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, stats = createStats() }: CatalogOptions): Catalog {
-  const sources = createSources(upstream);
+export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, smallSeeds = {}, artistNames = new Map(), stats = createStats() }: CatalogOptions): Catalog {
+  const ahead = { left: 0 };
+  const sources = createSources({
+    ...upstream,
+    request(url, options) {
+      if (options.priority === 'ahead' && ahead.left-- <= 0) return Promise.reject(new UpstreamError('busy', 'busy: enough work ahead'));
+      return upstream.request(url, options);
+    },
+  });
   const refreshing = new Set<string>();
 
   /** Stale-while-revalidate: one background refresh per key at a time; its failure keeps the old data. */
@@ -124,7 +145,31 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     db.saveList(id, await sources.similarRecordings(id, { priority, signal }), now());
   }
 
+  /** Lists that work ahead brought and nobody has asked for yet, the oldest first. In memory: losing them costs only time. */
+  const ready = new Map<string, { rows: SimilarRow[]; at: number }>();
+  const entriesOf = (rows: readonly SimilarRow[]) => rows.map(({ id, score }) => ({ id, score }));
+
+  async function similarAhead(id: string, signal?: AbortSignal) {
+    const stored = cachedSimilar(id);
+    if (stored) return stored;
+    const known = ready.get(id);
+    if (known) return entriesOf(known.rows);
+    const rows = await sources.similarRecordings(id, { priority: 'ahead', signal });
+    if (!db.getListState(id)) {
+      db.addNamedSongs(rows.flatMap((row) => (row.title && row.artist ? [{ id: row.id, title: row.title, artist: row.artist }] : [])));
+      ready.set(id, { rows, at: now() });
+      if (ready.size > PREPARED_LISTS) ready.delete([...ready.keys()][0]!);
+    }
+    return entriesOf(rows);
+  }
+
   async function similar(id: string, priority: Priority, signal?: AbortSignal) {
+    if (priority === 'ahead') return similarAhead(id, signal);
+    const laid = ready.get(id);
+    if (laid) {
+      ready.delete(id);
+      if (!db.getListState(id) && now() - laid.at < TTL.similarEmpty) db.saveList(id, laid.rows, laid.at);
+    }
     const state = db.getListState(id);
     if (state && now() - state.fetchedAt < (state.size > 0 ? TTL.similar : TTL.similarEmpty)) {
       if (priority === 'user') stats.hit('lists');
@@ -180,11 +225,12 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
       const row = rows.get(id);
       if (!old(row)) { if (priority === 'user') stats.hit(area); continue; }
       if (priority === 'background' || wait(row)) { first.push(id); if (priority === 'user') stats.miss(area); }
-      else { later.push(id); stats.stale(area); }
+      else { later.push(id); if (priority === 'user') stats.stale(area); }
     }
     // Old songs that fit in the batches that are sent anyway go along for free.
     const room = first.length === 0 ? 0 : Math.ceil(first.length / batch) * batch - first.length;
-    return { now: [...first, ...later.slice(0, room)], later: later.slice(room) };
+    // Work ahead renews nothing: that is for when somebody really asks.
+    return { now: [...first, ...later.slice(0, room)], later: priority === 'ahead' ? [] : later.slice(room) };
   }
 
   async function loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal) {
@@ -247,7 +293,7 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     let rows = bestPerTitle(db.songsOfArtist(artistId));
     if (rows.length >= count) {
       if (priority === 'user') (fresh ? stats.hit : stats.stale)('artistSongs');
-      if (!fresh) refreshInBackground('artistSongs', `top:${artistId}`, () => fetchArtistSongs(artistId, 'background'));
+      if (!fresh && priority !== 'ahead') refreshInBackground('artistSongs', `top:${artistId}`, () => fetchArtistSongs(artistId, 'background'));
     } else if (!fresh) {
       if (priority === 'user') stats.miss('artistSongs');
       try {
@@ -275,6 +321,7 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
       if (priority === 'user') stats.hit('similarArtists');
       return stored.ids;
     }
+    if (stored.at !== null && priority === 'ahead') return stored.ids;
     if (stored.at !== null && priority === 'user') {
       stats.stale('similarArtists');
       refreshInBackground('similarArtists', `artists:${artistId}`, async () => {
@@ -293,6 +340,6 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     }
   }
 
-  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, db, sources, now, genreSeeds, stats };
+  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, ahead, db, sources, now, genreSeeds, smallSeeds, artistNames, stats };
 }
 

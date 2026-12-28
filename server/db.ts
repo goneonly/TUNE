@@ -346,6 +346,11 @@ export function openDb(path = ':memory:') {
       `SELECT s.* FROM songs s JOIN song_artists sa ON sa.song_id = s.id AND sa.position = 0 JOIN artists a ON a.id = sa.artist_id
        WHERE s.meta_missing = 0 AND s.tags IS NOT NULL AND a.genres LIKE ? ORDER BY COALESCE(s.listens, 0) DESC, s.id LIMIT ?`,
       `%"${genre}"%`, limit),
+    /** Songs with information that carry this tag themselves, most listened first. */
+    songsTagged: (tag: string, limit: number) => all<SongRow>(
+      `SELECT s.* FROM songs s WHERE s.meta_missing = 0 AND s.tags IS NOT NULL
+         AND EXISTS (SELECT 1 FROM json_each(s.tags, '$.recording') t WHERE json_extract(t.value, '$.tag') = ? AND json_extract(t.value, '$.count') >= 1)
+       ORDER BY COALESCE(s.listens, 0) DESC, s.id LIMIT ?`, tag, limit),
     setTopAt(artistId: string, at: number) {
       run(`INSERT OR IGNORE INTO artists (id, name, search) VALUES (?, '', ' ')`, artistId);
       run('UPDATE artists SET top_at = ? WHERE id = ?', at, artistId);
