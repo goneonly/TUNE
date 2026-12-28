@@ -200,6 +200,12 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
       if (limit < 1 || limit > 120) throw bad('bad_limit', '개수는 1에서 120 사이여야 해요.');
       return send(res, 200, search.artists(genres, limit));
     }
+    const related = /^\/api\/artists\/([^/]+)\/similar$/.exec(path);
+    if (related) {
+      need('GET');
+      if (!isId(related[1])) throw bad('bad_id', '가수 번호가 올바르지 않아요.');
+      return send(res, 200, await search.relatedArtists(related[1], signal));
+    }
     const songs = /^\/api\/artists\/([^/]+)\/songs$/.exec(path);
     if (songs) {
       need('GET');

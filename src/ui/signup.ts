@@ -3,6 +3,7 @@ import { isAbort } from '../api/client';
 import type { Api, ArtistBrief } from '../api/types';
 import { cleanSmall, smallGenreLabel, smallGenresOf, type SmallGenreId } from '../core/small-genres';
 import { ERAS, GENRES, MAX_ARTISTS, erasForBirthYear, type ArtistId, type GenreId, type Strength, type Taste } from '../core/types';
+import { placeBeside } from './beside';
 import { h, setAttrs, svg, syncRows } from './dom';
 import { layoutTree } from './layout';
 import { DEFAULT_PLATFORM } from './platform';
@@ -17,7 +18,7 @@ export interface SignupOptions {
   profile: Profile | null;
   /** Something the user should know first, such as listens that were kept. */
   note?: string;
-  api: Pick<Api, 'artists' | 'search' | 'warm'>;
+  api: Pick<Api, 'artists' | 'search' | 'warm' | 'similarArtists'>;
   onDone: (profile: Profile) => void;
   onCancel: () => void;
   /** After a failure while the graph was being made, the user went back to change the answers. */
@@ -30,6 +31,14 @@ const MARKS: Record<Strength, string> = { 1: '♥\ufe0e 좋아요', 2: '♥\ufe0
 const TITLES = ['내 음악 그래프 만들기', '어떤 장르를 좋아하세요?', '좋아하는 가수가 있나요?', '어느 시대 노래가 좋으세요?'];
 const LEVELS = '한 번 누르면 좋아요, 두 번이면 정말 좋아요, 세 번이면 해제돼요.';
 const SKELETONS = 12;
+export const RELATED_TEXTS = {
+  lead: '가수를 누르면 옆에 연관 가수가 나와요.',
+  shown: (name: string, count: number) => `${name} 옆에 연관 가수 ${count}팀이 나왔어요`,
+};
+/** For so long after artists changed places, a press on one that moved does not count: it was meant for the one before. */
+export const MOVED_QUIET_MS = 400;
+/** Columns when the width is not known (no layout). */
+const COLUMNS = 6;
 export const SMALL_TEXTS = {
   title: '세부 장르까지 고르기 (선택)',
   chosen: (count: number) => `세부 장르까지 고르기 (${count}개 골랐어요)`,
@@ -166,7 +175,9 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     type: 'search', class: 'signup-search', placeholder: '가수 이름 검색', 'aria-label': '가수 이름 검색', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search',
   });
   const artistCount = h('p', { class: 'artist-count', role: 'status' });
+  const relatedSpoken = h('p', { class: 'sr-only', role: 'status' });
   const artistBubbles = bubbles('가수', (id) => {
+    if (moved.has(id) && Date.now() < quietUntil) return;
     const next = nextStrength(liked[id]);
     if (next === 1 && Object.keys(liked).length >= MAX_ARTISTS) return say(`가수는 ${MAX_ARTISTS}팀까지 고를 수 있어요. 다른 가수를 먼저 해제해 주세요.`);
     liked = choose(liked, id, next) as Taste['artists'];
@@ -174,6 +185,10 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     if (next !== undefined) api.warm([id]);
     say('');
     drawArtists();
+    if (next === 1) {
+      if (artistSearch.value.trim()) pressedInSearch.add(id);
+      askRelated(id);
+    }
   });
   const noArtist = h('p', { class: 'nothing' });
   const failed = h('div', { class: 'artists-failed', role: 'alert' }, h('p', {}, ARTISTS_FAILED));
@@ -202,6 +217,17 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   let searchRequest: AbortController | null = null;
   let searchTimers: ReturnType<typeof setTimeout>[] = [];
   let searchWaiting = false;
+
+  /** What stands on the screen, for the genres and for the search. It is kept, so that nothing jumps when an artist is chosen. */
+  interface View { of: ArtistBrief[] | null; order: ArtistBrief[] }
+  const listView: View = { of: null, order: [] };
+  const searchView: View = { of: null, order: [] };
+  const related = new Map<ArtistId, ArtistBrief[]>();
+  const pressedInSearch = new Set<ArtistId>();
+  const relatedRequests = new Map<ArtistId, AbortController>();
+  /** Artists that just changed places, and until when they ignore a press. */
+  let moved = new Set<ArtistId>();
+  let quietUntil = 0;
 
   const remember = (items: readonly ArtistBrief[]) => items.forEach(({ id, name }) => names.set(id, name));
 
@@ -232,6 +258,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     searchTimers.forEach(clearTimeout);
     searchTimers = [];
     limit = PAGE;
+    pressedInSearch.clear();
     const query = artistSearch.value.trim();
     found = { local: null, remote: null };
     if (!query) {
@@ -279,6 +306,50 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     return Array.from({ length: SKELETONS }, () => h('span', { class: 'slot skeleton', 'aria-hidden': 'true' }, h('span', { class: 'bubble' })));
   }
 
+  function columns(): number {
+    const slot = artistBubbles.querySelector<HTMLElement>('.slot')?.offsetWidth;
+    if (!slot) return COLUMNS;
+    const gap = parseFloat(getComputedStyle(artistBubbles).columnGap) || 0;
+    return Math.max(1, Math.floor((artistBubbles.clientWidth + gap) / (slot + gap)));
+  }
+  function place(view: View, id: ArtistId): void {
+    const near = related.get(id);
+    if (near) view.order = placeBeside(view.order, id, near, (other) => liked[other] !== undefined, columns());
+  }
+
+  /** Asks for artists like the one that was chosen. When that fails there are just none. */
+  function askRelated(id: ArtistId): void {
+    if (!api.similarArtists || related.has(id) || relatedRequests.has(id)) return;
+    const mine = new AbortController();
+    relatedRequests.set(id, mine);
+    api.similarArtists(id, mine.signal).then(({ artists }) => {
+      remember(artists);
+      related.set(id, artists);
+      if (liked[id]) showRelated(id);
+    }, () => {}).finally(() => relatedRequests.delete(id));
+  }
+  function showRelated(id: ArtistId): void {
+    const searching = artistSearch.value.trim() !== '';
+    const view = searching ? searchView : listView;
+    const before = view.order;
+    // Kept in the list as well, for when the search is cleared.
+    for (const each of new Set([view, listView])) place(each, id);
+    if (step !== 2 || mode !== 'ask' || !artistBubbles.isConnected) return;
+    const old = new Set(before.map((a) => a.id));
+    const focused = artistBubbles.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.key : undefined;
+    const near = new Set(related.get(id)!.map((a) => a.id));
+    const came = view.order.filter((a, i) => near.has(a.id) && before[i]?.id !== a.id && (!old.has(a.id) || before.findIndex((b) => b.id === a.id) > i));
+    if (!came.length) return;
+    moved = new Set(view.order.filter((a, i) => before[i]?.id !== a.id).map((a) => a.id));
+    quietUntil = Date.now() + MOVED_QUIET_MS;
+    drawArtists();
+    const names_ = new Set(came.map((a) => a.id));
+    for (const el of artistBubbles.children as HTMLCollectionOf<HTMLElement>) setAttrs(el, { 'data-new': names_.has(el.dataset.key!) });
+    relatedSpoken.textContent = RELATED_TEXTS.shown(names.get(id) ?? '', came.length);
+    // The keyboard stays with the artist it was on.
+    if (focused) ([...artistBubbles.children] as HTMLElement[]).find((el) => el.dataset.key === focused)?.focus({ preventScroll: true });
+  }
+
   function drawArtists(): void {
     const searching = artistSearch.value.trim() !== '';
     const count = Object.keys(liked).length;
@@ -304,11 +375,29 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     const showAll = searching || limit > PAGE || !results.some((a) => fits(a.genres));
     // Chosen artists stay in sight, wherever they are in the order, also when the list does not have them.
     const chosen = searching ? [] : Object.keys(liked).filter((id) => !results.some((a) => a.id === id)).map((id): ArtistBrief => ({ id, name: names.get(id) ?? id, genres: [] }));
-    const shown = [...chosen, ...results.filter((a, i) => (i < limit && (showAll || fits(a.genres))) || (!searching && liked[a.id]))];
-    syncRows(artistBubbles, shown, newBubble, (el, { id, name }) => fillBubble(el, id, name, liked[id] ?? 0, liked[id] ? MARKS[liked[id]] : ''));
+    const wanted = results.filter((a, i) => (i < limit && (showAll || fits(a.genres))) || (!searching && liked[a.id]));
+    const view = searching ? searchView : listView;
+    if (view.of !== results) {
+      view.of = results;
+      view.order = [...chosen, ...wanted];
+      if (searching) for (const id of pressedInSearch) place(view, id);
+    } else {
+      const there = new Set(view.order.map((a) => a.id));
+      // Chosen in the search: to the front, with the related artists beside it.
+      const found_ = searching ? [] : [...chosen, ...wanted.filter((a) => liked[a.id])].filter((a) => !there.has(a.id));
+      found_.forEach((a) => there.add(a.id));
+      view.order = [...found_, ...view.order, ...wanted.filter((a) => !there.has(a.id))];
+      for (const { id } of found_) place(view, id);
+    }
+    const shown = view.order;
+    syncRows(artistBubbles, shown, newBubble, (el, { id, name }) => {
+      if (el.dataset.key !== id) el.removeAttribute('data-new');
+      fillBubble(el, id, name, liked[id] ?? 0, liked[id] ? MARKS[liked[id]] : '');
+    });
     noArtist.textContent = searching && searchWaiting ? '찾고 있어요' : '찾는 가수가 없어요. 고르지 않고 넘어가도 돼요.';
     noArtist.hidden = shown.length > 0;
-    more.hidden = shown.length >= results.length + chosen.length;
+    const there = new Set(shown.map((a) => a.id));
+    more.hidden = results.every((a) => there.has(a.id));
   }
 
   // ---- Step 4: eras -------------------------------------------------------
@@ -388,7 +477,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     lead.replaceChildren(...[
       ['TUNE에 오신 걸 환영해요.', '이름과 취향을 알려 주면 나를 가운데에 둔 그래프로 추천 노래와 그 까닭을 보여줘요.'],
       ['하나 이상 골라 주세요.', LEVELS],
-      ['고르지 않아도 돼요.', LEVELS],
+      [api.similarArtists ? `고르지 않아도 돼요. ${RELATED_TEXTS.lead}` : '고르지 않아도 돼요.', LEVELS],
       eraLead(),
     ][step]!.map((line) => h('span', {}, line)));
     drawMe();
@@ -401,7 +490,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     content.replaceChildren(...[
       [...(note ? [h('p', { class: 'signup-note' }, note)] : []), about],
       [genreBubbles, smallFold],
-      [h('div', { class: 'artist-tools' }, artistSearch, artistCount), artistBubbles, failed, noArtist, more],
+      [h('div', { class: 'artist-tools' }, artistSearch, artistCount), relatedSpoken, artistBubbles, failed, noArtist, more],
       [eraBubbles],
     ][step]!);
     drawJump();
@@ -510,7 +599,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     focus: () => (step === 0 ? nameInput : title).focus({ preventScroll: true }),
     circle: () => me.querySelector('circle')!,
     /** The screen goes away: nothing may go on running. */
-    stop: () => { stopHints(); watcher?.disconnect(); },
+    stop: () => { stopHints(); watcher?.disconnect(); relatedRequests.forEach((request) => request.abort()); },
     /** Shows that the graph is being made. */
     wait: () => showWaiting('고른 취향 주변의 노래를 찾고 있어요.', null),
     /** Shows why it could not be made, with a way to try again. */

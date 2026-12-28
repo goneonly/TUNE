@@ -19,6 +19,9 @@ const MAX_ARTISTS_SHOWN = 3;
 const MIN_ARTIST_SCORE = 70;
 const LOCAL_CANDIDATES = 300;
 const ARTIST_SONGS = 10;
+/** Artists offered beside a chosen one at sign-up, and how long the screen waits for the outside service before the genre decides. */
+const RELATED_ARTISTS = 24;
+export const RELATED_WAIT_MS = 2000;
 /** So many titles at most are compared by their sound, and so many of the closest are shown. */
 const SOUND_TITLES = 20_000;
 const SOUND_SHOWN = 3;
@@ -86,6 +89,8 @@ export interface SearchService {
   search(q: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse>;
   artistSongs(artistId: string, signal?: AbortSignal): Promise<SongBrief[]>;
   artists(genres: Taste['genres'], limit: number): ArtistsResponse;
+  /** Artists to show beside a chosen one: similar ones by what people listen to, then others of its genres. */
+  relatedArtists(artistId: string, signal?: AbortSignal): Promise<ArtistsResponse>;
 }
 
 export function createSearch(catalog: Catalog): SearchService {
@@ -393,5 +398,34 @@ export function createSearch(catalog: Catalog): SearchService {
     return { artists: out.map(({ row }) => artistBrief(row)) };
   }
 
-  return { search, artistSongs, artists };
+  async function relatedArtists(artistId: string, signal?: AbortSignal): Promise<ArtistsResponse> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // An answer that comes too late for the screen is still stored, for the graph and for the next visitor.
+    const similar = await Promise.race([
+      catalog.similarArtists(artistId, 'user', signal).catch(() => [] as string[]),
+      new Promise<string[]>((resolve) => { timer = setTimeout(() => resolve([]), RELATED_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    const self = db.getArtists([artistId]).get(artistId);
+    const names = new Set(self ? [plain(self.name)] : []);
+    const found: ArtistBrief[] = [];
+    const add = (row: { id: string; name: string; genres: string | null } | undefined) => {
+      if (!row || row.id === artistId || row.name === '' || isPlaceholderArtist(row.name) || found.length >= RELATED_ARTISTS) return;
+      const name = plain(row.name);
+      if (names.has(name)) return;
+      names.add(name);
+      found.push(artistBrief(row));
+    };
+    const known = db.getArtists(similar);
+    for (const id of similar) add(known.get(id));
+    const own = parseGenres(self?.genres ?? null);
+    if (found.length < RELATED_ARTISTS && own.length > 0) {
+      const shared = (row: { genres: string | null }) => parseGenres(row.genres).filter((genre) => own.includes(genre)).length;
+      db.artistsWithSongs().map((row) => ({ row, fit: shared(row) })).filter(({ fit }) => fit > 0)
+        .sort((a, b) => b.fit - a.fit || b.row.listens - a.row.listens || (a.row.id < b.row.id ? -1 : 1))
+        .forEach(({ row }) => add(row));
+    }
+    return { artists: found };
+  }
+
+  return { search, artistSongs, artists, relatedArtists };
 }

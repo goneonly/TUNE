@@ -356,6 +356,7 @@ interface ArtistBrief { id: string; name: string; genres: GenreId[] }
 interface SearchResponse { songs: SongBrief[]; artists: ArtistBrief[]; evidence?: Evidence }  // evidence: 20장
 
 // GET /api/artists?genres=jazz:2,kpop:1&limit=<1–120, 기본 60>   가입 화면의 추천 가수
+// GET /api/artists/<id>/similar                                   가입 화면의 연관 가수 (최대 24팀, 29장)
 // GET /api/artists/<id>/songs                                     가수의 인기곡 10곡 (SongBrief[])
 interface ArtistsResponse { artists: ArtistBrief[] }
 
@@ -1055,3 +1056,14 @@ DB는 임시 폴더에 새로 만든다. 아래를 차례로 하고 걸린 시�
 - **미리듣기:** 켜져 있고 `PREVIEWS=off`로 끈다. 끄면 서버가 `<html data-previews="off">`를 넣어 화면에 재생 버튼과 재생 바가 없다. Apple 조건에 맞춰 재생하는 동안 재생 바에 공식 iTunes Store 배지(30px, 원본 그대로), 그 곡의 스토어 링크(`app=itunes`), `provided courtesy of iTunes`를 보인다. 스토어 페이지가 없는 곡은 미리듣기가 없는 것으로 본다. 899px 이하에서는 재생하는 동안만 재생 바가 화면 아래에 고정된다.
 - **보안 헤더:** CSP, HSTS, `Referrer-Policy`, `X-Frame-Options`. 배포했을 때만 붙인다.
 - **테스트:** `test/server-deploy.test.ts`.
+
+## 29. 가입 화면의 연관 가수 (2026-12-28)
+
+가수를 처음 `좋아요`로 누르면 연관 가수 4팀이 양옆에 나온다. 사용자가 고른 방식이다.
+
+- **서버:** `GET /api/artists/<id>/similar`. 저장된 비슷한 가수(`similarArtists`)를 점수 순서로 주고, 24팀이 안 되면 같은 장르의 가수를 청취 수 순서로 채운다. 외부 서비스는 2초까지만 기다린다. 늦게 온 답은 저장해 다음에 쓴다. 이름을 모르는 가수는 뺀다.
+- **자리(`src/ui/beside.ts`):** 같은 줄의 가까운 자리부터, 모자라면 아랫줄에 놓는다. **누른 가수와 그 윗줄은 움직이지 않는다.** 두 번째 누름이 같은 가수에 닿게 하기 위해서다. 같은 줄의 고른 가수도 그대로 둔다. 밀려난 가수는 아래로 간다. 덜 찬 마지막 줄에서는 가운데 정렬 때문에 반 칸까지 움직일 수 있다.
+- **순서 유지:** 화면의 순서를 기억해 두어 해제하거나 `정말 좋아요`로 바꿔도 자리가 바뀌지 않는다. 장르를 바꾸면 처음부터 다시 만든다.
+- **잘못 누름 방지:** 자리가 바뀐 뒤 0.4초 동안 자리를 옮긴 가수는 누름을 받지 않는다. 키보드 포커스는 보던 가수를 따라간다.
+- **검색:** 검색 결과에서 골라도 옆에 나오고, 검색어를 지우면 고른 가수와 연관 가수가 목록 맨 앞에 남는다.
+- 실패하면 조용히 넘어간다. 움직임 줄이기 설정이면 효과 없이 바로 나온다. 화면 낭독기에는 몇 팀이 나왔는지 한 번 알린다.

@@ -248,6 +248,9 @@ export function createApiClient(
     artistSongs(id, signal) {
       return call(`/api/artists/${encodeURIComponent(id)}/songs`, { method: 'GET' }, signal, songList);
     },
+    similarArtists(id, signal) {
+      return call(`/api/artists/${encodeURIComponent(id)}/similar`, { method: 'GET' }, signal, artistsResponse);
+    },
     warm(artists) {
       if (!artists.length) return;
       call('/api/warm', { method: 'POST', body: { artists }, empty: true }, undefined, () => null).catch(() => {});

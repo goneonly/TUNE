@@ -33,6 +33,7 @@ export interface SearchResponse { songs: SongBrief[]; artists: ArtistBrief[]; ev
 
 /** GET /api/artists?genres=jazz:2,kpop:1&limit=<1-120, default 60>: artists for the sign-up screen. */
 export interface ArtistsResponse { artists: ArtistBrief[] }
+// GET /api/artists/<id>/similar answers with ArtistsResponse too: at most 24 artists to show beside a chosen one, best first.
 // GET /api/artists/<id>/songs answers with SongBrief[] (the artist's 10 most listened songs).
 // POST /api/warm { artists: string[] } answers 202 without a body.
 
@@ -71,6 +72,8 @@ export interface Api {
   search(q: string, mode: SearchMode, signal: AbortSignal): Promise<SearchResponse>;
   artists(genres: Taste['genres'], signal: AbortSignal): Promise<ArtistsResponse>;
   artistSongs(id: string, signal: AbortSignal): Promise<SongBrief[]>;
+  /** GET /api/artists/<id>/similar. Optional so that fakes without it still fit; the sign-up then shows no related artists. */
+  similarArtists?(id: string, signal: AbortSignal): Promise<ArtistsResponse>;
   /** Ask the server to fetch the songs of chosen artists ahead of time. A failure is ignored. */
   warm(artists: string[]): void;
   pool(request: PoolRequest, signal: AbortSignal): Promise<PoolResponse>;

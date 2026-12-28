@@ -126,6 +126,14 @@ describe('routes', () => {
     expect(ok.status).toBe(200);
     expect(ok.json).toEqual({ artists: expect.any(Array) });
     expect((await call(port, { path: '/api/artists/not-an-id/songs' })).json.error.code).toBe('bad_id');
+    t.db.upsertArtist(aid(2), 'Artist 2');
+    t.world.similarArtists.set(aid(1), [{ id: aid(999), score: 9 }, { id: aid(2), score: 5 }]);
+    const near = await call(port, { path: `/api/artists/${aid(1)}/similar` });
+    expect(near.status).toBe(200);
+    // An artist that only the outside service knows has no name here and is left out.
+    expect(near.json.artists.map((a: { id: string }) => a.id)).toContain(aid(2));
+    expect(near.json.artists.every((a: { id: string; name: string }) => a.name !== '' && a.id !== aid(1) && a.id !== aid(999))).toBe(true);
+    expect((await call(port, { path: '/api/artists/x/similar' })).json.error.code).toBe('bad_id');
     const songs = await call(port, { path: `/api/artists/${aid(1)}/songs` });
     expect(songs.status).toBe(200);
     expect(songs.json).toEqual([{ id: sid(1), title: 'Supernova', artist: 'Artist 1' }]);

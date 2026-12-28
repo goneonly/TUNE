@@ -457,6 +457,9 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
 .slot[data-level="1"] .bubble { width: 120px; height: 120px; color: var(--accent-strong); background: #fff; border-color: var(--accent); }
 .slot[data-level="2"] .bubble { width: 136px; height: 136px; color: #fff; background: var(--accent-strong); }
 .artist-tools { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 360px; margin: 0 auto 16px; }
+/* Related artists that came beside a chosen one. */
+.slot[data-new] .bubble { animation: bubble-in .35s ease-out; }
+@keyframes bubble-in { from { opacity: 0; transform: scale(.6); } }
 .skeleton { pointer-events: none; }
 .skeleton .bubble { background: var(--fill); animation: pulse 1.2s ease-in-out infinite; }
 .artists-failed, .waiting-fail { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 16px; }
@@ -517,5 +520,5 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   /* No blinking: a dark, thick outline says the same. */
   .card[data-pending] .ring { animation: none; }
   .working i, .dots i, .skeleton .bubble { animation: none; opacity: 1; }
-  .waiting-hint { animation: none; }
+  .waiting-hint, .slot[data-new] .bubble { animation: none; }
 }
