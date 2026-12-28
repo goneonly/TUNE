@@ -5,7 +5,7 @@
 import type { GenreId } from '../core/genres';
 import { GENRE_CIRCLE } from '../core/groups';
 import { ME, type Origin, type Result, type TreeNode } from '../core/types';
-import { layoutTree, type NodeBox, type Point, type Size } from './layout';
+import { layoutSteps, layoutTree, type LayoutNode, type NodeBox, type Point, type Size } from './layout';
 
 /** me = the user in the middle, rec = recommended and red, song = everything else. */
 export type Role = 'me' | 'rec' | 'song';
@@ -107,8 +107,74 @@ function closenessOf(tree: ReadonlyMap<string, TreeNode>): Map<string, number> {
 
 type Tree = ReadonlyMap<string, TreeNode>;
 
+type SceneInput = [result: Result, history: readonly string[], view: Size, genres?: ReadonlyMap<string, GenreId>];
+
 /** `genres`: the main genre of every song that has one (core/groups.ts); songs of one genre are laid out together as far as the tree allows. */
-export function buildScene(result: Result, history: readonly string[], view: Size, genres: ReadonlyMap<string, GenreId> = new Map()): Scene {
+export function buildScene(...input: SceneInput): Scene {
+  const [{ tree }, , view, genres] = input;
+  const byId = songsOf(...input);
+  const spots = arrange(arrangementOf(tree, view, byId, genres));
+  return { nodes: readingOrder(tree, spots).map((id) => ({ ...byId.get(id)!, ...spots.get(id)! })), ...view };
+}
+
+/** So many steps of layoutSteps are done at once, which is enough for most graphs; then the page gets its turn after every PAUSE_MS. */
+const STEPS_AT_ONCE = 8;
+const PAUSE_MS = 10;
+let ahead: { key: string; ready: Promise<void> } | null = null;
+
+/**
+ * Calculates the places for a scene ahead of buildScene. Null: buildScene has nothing long to do any more. Otherwise the rest is done in
+ * short steps, so that the page does not stand still, and the promise resolves when buildScene can be called; it also does when another
+ * scene was wanted meanwhile, which ends this calculation.
+ */
+export function prepareScene(...input: SceneInput): Promise<void> | null {
+  const [{ tree }, , view, genres] = input;
+  const wanted = arrangementOf(tree, view, songsOf(...input), genres);
+  if (latest?.key === wanted.key) {
+    ahead = null;
+    return null;
+  }
+  if (ahead?.key === wanted.key) return ahead.ready;
+  ahead = null;
+  const steps = layoutSteps(wanted.nodes, ME, view, wanted.sizeOf);
+  const goOn = (enough: () => boolean): boolean => {
+    do {
+      const step = steps.next();
+      if (step.done) {
+        latest = { key: wanted.key, spots: step.value };
+        return true;
+      }
+    } while (!enough());
+    return false;
+  };
+  let count = 0;
+  if (goOn(() => ++count >= STEPS_AT_ONCE)) return null;
+  const mine = { key: wanted.key, ready: Promise.resolve() };
+  mine.ready = (async () => {
+    for (;;) {
+      await nextTurn();
+      if (ahead !== mine) return;
+      const until = performance.now() + PAUSE_MS;
+      if (goOn(() => performance.now() >= until)) break;
+    }
+    ahead = null;
+  })();
+  ahead = mine;
+  return mine.ready;
+}
+
+/** Lets the page do what is waiting: input, and drawing. A message, because timers rest for up to a second in a tab that is not seen. */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof MessageChannel !== 'function') return void setTimeout(resolve, 0);
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(null);
+  });
+}
+
+/** ME and the songs of the tree with their part in the story, still without a place. */
+function songsOf(...[result, history, view]: SceneInput): Map<string, SceneNode> {
   const { tree, recommendations } = result;
   const ranks = new Map(recommendations.map((r) => [r.id, r.rank]));
   const onPath = new Set(recommendations.flatMap((r) => pathTo(tree, r.id)));
@@ -122,23 +188,30 @@ export function buildScene(result: Result, history: readonly string[], view: Siz
     role: id === ME ? 'me' : ranks.has(id) ? 'rec' : 'song',
     taste: taste.has(id), heard: listened.has(id), latest: id === history.at(-1), recent: recent.indexOf(id) + 1 || undefined, x: 0, y: 0,
   }));
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const spots = arrange(tree, view, (id) => {
-    const node = byId.get(id)!;
-    return drawnSize(node, node.role, view);
-  }, genres);
-  return { nodes: readingOrder(tree, spots).map((id) => ({ ...byId.get(id)!, ...spots.get(id)! })), ...view };
+  return new Map(nodes.map((n) => [n.id, n]));
 }
 
 let latest: { key: string; spots: Map<string, Point> } | null = null;
 
-/** Many changes concern neither the tree nor the sizes, so the last arrangement is kept. */
-function arrange(tree: Tree, view: Size, sizeOf: (id: string) => NodeBox, genres: ReadonlyMap<string, GenreId>): Map<string, Point> {
+interface Arrangement { key: string; nodes: LayoutNode[]; view: Size; sizeOf: (id: string) => NodeBox }
+
+/** What the places depend on. */
+function arrangementOf(tree: Tree, view: Size, songs: ReadonlyMap<string, SceneNode>, genres: ReadonlyMap<string, GenreId> = new Map()): Arrangement {
+  const sizeOf = (id: string) => {
+    const node = songs.get(id)!;
+    return drawnSize(node, node.role, view);
+  };
   // Branches go around ME by genre and then in a fixed order, so that a new listen moves the others as little as possible.
   // Stronger lines are drawn shorter.
   const kindOf = (id: string) => (genres.has(id) ? GENRE_CIRCLE.indexOf(genres.get(id)!) : undefined);
   const nodes = [...tree.values()].map(({ id, parent, weight }) => ({ id, parent, weight, kind: kindOf(id) })).sort((a, b) => (a.id < b.id ? -1 : 1));
   const key = JSON.stringify([view, nodes.map((n) => [n.id, n.parent, n.weight, n.kind ?? -1, sizeOf(n.id).width, sizeOf(n.id).height])]);
+  return { key, nodes, view, sizeOf };
+}
+
+/** Many changes concern neither the tree nor the sizes, so the last arrangement is kept. */
+function arrange({ key, nodes, view, sizeOf }: Arrangement): Map<string, Point> {
+  if (ahead?.key !== key) ahead = null;
   if (latest?.key !== key) latest = { key, spots: layoutTree(nodes, ME, view, sizeOf) };
   return latest.spots;
 }

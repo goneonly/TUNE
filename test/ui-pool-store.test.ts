@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PoolRequest, PoolResponse } from '../src/api/types';
 import { PRESS_QUIET_MS as QUIET, TEXTS } from '../src/ui/app';
+import type { SmallGenreId } from '../src/core';
 import { dropKept, fits, isFresh, keyOf, POOL_KEEP_MS, POOL_KEY, POOL_WEAK_MS, readKept, writeKept, type Kept } from '../src/ui/pool-store';
 import { save as saveState, STORAGE_KEY } from '../src/ui/storage';
 import { $, all, artistId, byText, card, fakeApi, flush, offline, poolFor, press, PROFILE, S, save, song, songId, start, startSignedUp, stored, wait, type FakeApi } from './ui-stub';
@@ -210,6 +211,16 @@ describe('pool-store.ts', () => {
     const turned = { genres: { rock: 1, jazz: 2 }, artists: { [artistId(2)]: 2, [artistId(1)]: 1 }, eras: ['2000s', '1990s'] } as const;
     expect(keyOf({ ...taste, eras: [...taste.eras] }, [S.s01])).toBe(keyOf({ ...turned, eras: [...turned.eras] }, [S.s01]));
     expect(keyOf({ ...taste, eras: [...taste.eras] }, [S.s01, S.s02])).not.toBe(keyOf({ ...taste, eras: [...taste.eras] }, [S.s02, S.s01]));
+  });
+
+  it('the small genres belong to the state; without them the key is what it always was', () => {
+    const taste = { genres: { jazz: 2 }, artists: {}, eras: [] } as const;
+    const key = (small?: SmallGenreId[]) => keyOf({ ...taste, eras: [], ...(small ? { small } : {}) }, [S.s01]);
+    expect(key()).toBe(JSON.stringify([[['jazz', 2]], [], [], [S.s01]]));
+    expect(key([])).toBe(key());
+    expect(key(['cool jazz'])).not.toBe(key());
+    expect(key(['cool jazz'])).not.toBe(key(['bebop']));
+    expect(key(['cool jazz', 'bebop'])).toBe(key(['bebop', 'cool jazz']));
   });
 
   it('serves the removed songs it knows', () => {

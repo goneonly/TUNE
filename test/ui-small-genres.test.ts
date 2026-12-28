@@ -44,7 +44,7 @@ describe('the sign-up', () => {
     expect(Object.keys(stored().profile)).not.toContain('small');
   });
 
-  it('keeps the chosen ones, drops them with their big genre, and never sends them', async () => {
+  it('keeps the chosen ones, drops them with their big genre, and asks for a pool with the rest', async () => {
     const api = fakeApi();
     await start(true, api);
     type('#signup-name', '지원');
@@ -61,7 +61,7 @@ describe('the sign-up', () => {
     expect(all('.small-group')).toHaveLength(1);
     next(); next(); next();
     expect(stored().profile.small).toEqual(['bebop']);
-    expect(JSON.stringify(api.of('pool').map((c) => c.args))).not.toContain('bebop');
+    expect(api.of('pool').map((c) => (c.args[0] as { taste: unknown }).taste)).toEqual([{ genres: { jazz: 1 }, artists: {}, eras: [], small: ['bebop'] }]);
   });
 
   it('shows a small genre of two chosen genres once', async () => {
@@ -84,7 +84,7 @@ describe('storage', () => {
     store(() => localStorage, { profile, history: [], settings: { alpha: 0.25, d: 0.86, lambda: 0.7 } });
     expect(stored().version).toBe(3);
     expect(load(() => localStorage).profile).toEqual(profile);
-    expect(parseTaste(JSON.parse(JSON.stringify(tasteOf(profile))))).toEqual(tasteOf(PROFILE));
+    expect(parseTaste(JSON.parse(JSON.stringify(tasteOf(profile))))).toEqual({ ...tasteOf(PROFILE), small: ['cool jazz'] });
   });
 });
 

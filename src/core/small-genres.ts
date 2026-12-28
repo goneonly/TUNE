@@ -5,7 +5,7 @@
 // 15 songs or more. K-pop has none: MusicBrainz knows no small genre of it that our songs carry.
 import { GENRES } from './genres.ts';
 import type { GenreId } from './genres.ts';
-import type { Tag } from './types.ts';
+import type { Song, Tag, Taste } from './types.ts';
 
 /** id = the MusicBrainz name = the tag of the songs. parents: the big genres it belongs to, the main one first. */
 export const SMALL_GENRES = [
@@ -88,6 +88,40 @@ export function smallGenresOf(big: GenreId): SmallGenreId[] {
 export function cleanSmall(value: unknown, isChosen: (big: GenreId) => boolean): SmallGenreId[] {
   if (!Array.isArray(value)) return [];
   return SMALL_GENRES.filter((g) => value.includes(g.id) && g.parents.some(isChosen)).map((g) => g.id);
+}
+
+/** From this share on (smallShare) a song is clearly of a small genre: many carry its tag from one or two people only. */
+export const SMALL_CLEAR = 0.3;
+
+/** How clearly a song is of a small genre: the count of its tag against the most used tag of the song, 0..1. */
+export function smallShare(tags: readonly Tag[], id: SmallGenreId): number {
+  const count = tags.find((t) => t.name === id)?.count ?? 0;
+  return count >= 1 ? count / Math.max(...tags.map((t) => t.count)) : 0;
+}
+
+/** The chosen small genres that count: known ones below a chosen big genre. */
+export const chosenSmall = (taste: Pick<Taste, 'genres' | 'small'>): SmallGenreId[] =>
+  (taste.small?.length ? cleanSmall(taste.small, (big) => (taste.genres[big] ?? 0) > 0) : []);
+
+/** With fewer clear songs than this among all songs at hand, a small genre is said to have few. */
+const SMALL_FEW = 10;
+
+/**
+ * The chosen small genres of which there are so few songs that others of their big genre were recommended instead, with that big genre;
+ * so that such a list does not look like a mistake.
+ */
+export function fewOfSmall(songs: Iterable<Song>, five: readonly Song[], taste: Pick<Taste, 'genres' | 'small'>): { small: SmallGenreId; big: GenreId }[] {
+  const chosen = chosenSmall(taste);
+  if (chosen.length === 0) return [];
+  const all = [...songs];
+  const clear = (song: Song, id: SmallGenreId) => smallShare(song.tags, id) >= SMALL_CLEAR;
+  const others = five.filter((song) => !chosen.some((id) => clear(song, id)));
+  return chosen.flatMap((small) => {
+    const big = BY_ID.get(small)!.parents.find((id) => (taste.genres[id] ?? 0) > 0)!;
+    const tags: readonly string[] = GENRES.find((g) => g.id === big)!.tags;
+    return all.filter((song) => clear(song, small)).length < SMALL_FEW && others.some((song) => song.tags.some((t) => tags.includes(t.name)))
+      ? [{ small, big }] : [];
+  });
 }
 
 /** The small genre of a song within its big one (mainGenres): the most used of its tags that lies there; null when none does. */

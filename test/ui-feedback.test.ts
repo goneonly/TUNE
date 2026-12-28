@@ -201,6 +201,27 @@ describe('the score breakdown', () => {
     panel.update({ page: 'song', profile: PROFILE, history: [], compare: false, formula: 'new', results: { new: r, old: null }, selected: id, settings: DEFAULT_SETTINGS, degraded: false });
   };
 
+  it('says in one sentence when a chosen small genre has few songs, and only then', () => {
+    const r = result({ tasteMultiplierBefore: 1.5, seedShare: 0, penalty: 1, manualOrder: false });
+    const note = (more: object) => {
+      document.body.innerHTML = '';
+      const panel = createPanel({
+        song: (x) => ({ id: x, title: x, artist: '가수' }),
+        onSelect() {}, onBack() {}, onMe() {}, onRetake() {}, onFormula() {}, onCompare() {}, onListen() {}, onSetting() {}, onSettingDone() {},
+      });
+      document.body.append(panel.el);
+      panel.update({ page: 'list', profile: PROFILE, history: [], compare: false, formula: 'new', results: { new: r, old: null }, selected: null, settings: DEFAULT_SETTINGS, degraded: false, ...more });
+      const el = $('.few-small');
+      return el.hidden ? null : el.textContent;
+    };
+    const few = [{ small: 'ska', big: 'reggae' }];
+    expect(note({ few })).toBe('스카 노래가 아직 적어서 가까운 레게 노래도 함께 추천했어요.');
+    expect(note({ few: [...few, { small: 'dub', big: 'reggae' }] })).toBe('스카·덥 노래가 아직 적어서 가까운 레게 노래도 함께 추천했어요.');
+    expect(note({ few: [] })).toBeNull();
+    expect(note({})).toBeNull();
+    expect(note({ few, category: '재즈' })).toBeNull();
+  });
+
   it('adds 피드백 반영 with what changed, and names the moved-up start', () => {
     show(result({ tasteMultiplierBefore: 1.5, seedShare: 0.6, penalty: 0.9, manualOrder: true }));
     const steps = all('.steps > li');

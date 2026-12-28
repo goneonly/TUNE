@@ -7,7 +7,7 @@ import type {
   Api, ApiError, ArtistBrief, ArtistsResponse, PoolRequest, PoolResponse, SearchMode, SearchResponse, SongBrief,
 } from './types.ts';
 import { ID_PATTERN, RECAP_PERIODS } from './types.ts';
-import type { ImportedListen, ImportRequest, ImportResponse, PlatformRecap, PreviewResponse, RecapAnswer, RecapRequest } from './types.ts';
+import type { ImportedListen, ImportRequest, ImportResponse, MatchRequest, MatchResponse, PlatformRecap, PreviewResponse, RecapAnswer, RecapRequest } from './types.ts';
 
 /** The client gives up on a request after this long (the server itself answers a pool within 12 seconds). */
 export const CLIENT_TIMEOUT_MS = 20_000;
@@ -148,6 +148,14 @@ function importResponse(value: unknown): ImportResponse {
   return { listens: value.listens, songs: value.songs, found: value.found, missed: value.missed, scanned: value.scanned, degraded: value.degraded };
 }
 
+/** `asked`: how many tracks were sent; the answer has as many ids. */
+function matchResponse(value: unknown, asked: number): MatchResponse {
+  const isMatch = (v: unknown): v is string | null => v === null || (isString(v) && ID_PATTERN.test(v));
+  if (!isObject(value) || !isList(value.ids, isMatch) || value.ids.length !== asked || !isList(value.songs, isSongBrief)
+    || typeof value.degraded !== 'boolean') throw bad();
+  return { ids: value.ids, songs: value.songs, degraded: value.degraded };
+}
+
 const isShare = (v: unknown): v is number => isNumber(v) && v >= 0 && v <= 1 + 1e-9;
 const isRecapRow = (v: unknown) => isObject(v) && isString(v.key) && isString(v.label) && (v.sub === null || isString(v.sub)) && isNumber(v.count) && v.count > 0 && isShare(v.share);
 
@@ -265,6 +273,11 @@ export function createApiClient(
       // Reading 300 listens and matching them can take up to 30 seconds on the server.
       return call(`/api/connect/${encodeURIComponent(request.platform)}/import`,
         { method: 'POST', body: { user: request.user }, timeoutMs: timeoutMs * 2 }, signal, importResponse);
+    },
+    matchTracks({ tracks }: MatchRequest, signal) {
+      // Built anew: nothing but these names can travel, whatever else the object holds.
+      const body = { tracks: tracks.map(({ title, artist, mbid }) => ({ title, artist, ...(mbid ? { mbid } : {}) })) };
+      return call('/api/connect/file/match', { method: 'POST', body, timeoutMs: timeoutMs * 2 }, signal, (value) => matchResponse(value, tracks.length));
     },
     platformRecap(request: RecapRequest, signal) {
       return call(`/api/connect/${encodeURIComponent(request.platform)}/recap`,

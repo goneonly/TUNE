@@ -14,8 +14,9 @@ export interface Profile extends Taste {
   platform: PlatformId;
 }
 
-/** What may be sent to the server: the taste, and nothing else from the profile (no name, no year of birth, no artist names, no small genres). */
-export const tasteOf = ({ genres, artists, eras }: Taste): Taste => ({ genres: { ...genres }, artists: { ...artists }, eras: [...eras] });
+/** What may be sent to the server: the taste, and nothing else from the profile (no name, no year of birth, no artist names). */
+export const tasteOf = ({ genres, artists, eras, small }: Taste): Taste => (
+  { genres: { ...genres }, artists: { ...artists }, eras: [...eras], ...(small?.length ? { small: [...small] } : {}) });
 
 export const MAX_NAME = 20;
 export const FIRST_BIRTH_YEAR = 1900;

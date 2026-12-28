@@ -161,8 +161,8 @@ describe('연동하기', () => {
 
     call.resolve(answer([S.s05, S.s06, S.s05], { missed: 2 }));
     await flush();
-    expect($('.connect-result').textContent).toBe('2곡 가져왔어요, 2곡은 찾지 못했어요.');
-    expect($('#connect-live').textContent).toBe('2곡 가져왔어요, 2곡은 찾지 못했어요.');
+    expect($('.connect-result').textContent).toBe('들은 기록 3번(서로 다른 노래 2곡)을 가져왔어요. 2곡은 찾지 못했어요.');
+    expect($('#connect-live').textContent).toBe('들은 기록 3번(서로 다른 노래 2곡)을 가져왔어요. 2곡은 찾지 못했어요.');
     expect($('.connect-user').textContent).toBe('연결한 사용자: test-listener');
     expect($('.connect-when').textContent).toContain('마지막으로 가져온 때: ');
     expect($('.connect-progress').hidden).toBe(true);
@@ -232,7 +232,7 @@ describe('연동하기', () => {
     expect(linkOf()).toBeUndefined();
   });
 
-  it('cancel, Escape and closing abort the import', async () => {
+  it('only 취소 aborts the import; behind the closed window it goes on and tells its result', async () => {
     const { api, calls } = withImport();
     await startSignedUp([], true, api);
     const first = await begin(calls);
@@ -251,11 +251,49 @@ describe('연동하기', () => {
     const second = calls[1]!;
     key(document.activeElement!, 'Escape');
     expect(dialog().hasAttribute('open')).toBe(false);
-    expect(second.signal.aborted).toBe(true);
+    expect(second.signal.aborted).toBe(false);
     expect(document.activeElement).toBe($('.avatar'));
+    expect($('.notice').textContent).toContain(CONNECT_TEXTS.behind);
+    // Opened again it shows how far it is.
+    await openConnect();
+    expect($('.notice').hidden).toBe(true);
+    expect($('.connect-progress').closest('[hidden]')).toBeNull();
+    expect(document.activeElement!.textContent).toBe('취소');
+    byText(CONNECT_TEXTS.close).click();
     second.resolve(answer([S.s05]));
     await flush();
-    expect(linkOf()).toBeUndefined();
+    expect(linkOf()!.listens).toHaveLength(1);
+    expect($('.notice').textContent).toContain('들은 기록 1번(서로 다른 노래 1곡)을 가져왔어요.');
+    expect(document.activeElement).toBe($('.avatar'));
+  });
+
+  it('a failure behind the closed window is told, and shown when it opens', async () => {
+    const { api, calls } = withImport();
+    await startSignedUp([], true, api);
+    const call = await begin(calls, 'test-nobody');
+    byText(CONNECT_TEXTS.close).click();
+    call.reject({ code: 'user_not_found', message: '찾지 못했어요.' });
+    await flush();
+    expect($('.notice').textContent).toContain('찾지 못했어요.');
+    await openConnect();
+    expect($('#connect-lb').hidden).toBe(false);
+    expect($('#connect-lb-problem').textContent).toBe('찾지 못했어요.');
+  });
+
+  it('프로필 삭제 stops an import behind the closed window', async () => {
+    const { api, calls } = withImport();
+    await startSignedUp([], true, api);
+    const call = await begin(calls);
+    byText(CONNECT_TEXTS.close).click();
+    $('.avatar').click();
+    byText('프로필 삭제').click();
+    byText('삭제').click();
+    await flush();
+    expect(call.signal.aborted).toBe(true);
+    call.resolve(answer([S.s05]));
+    await flush();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(input().value).toBe('');
   });
 
   it('re-import replaces the listens; a failure keeps the old ones', async () => {
@@ -274,7 +312,7 @@ describe('연동하기', () => {
     await flush();
     calls[2]!.reject({ code: 'unavailable', message: 'ListenBrainz에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.' });
     await flush();
-    expect($('#connect-lb-again-problem').textContent).toBe('ListenBrainz에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+    expect($('#connect-lb-again-problem').textContent).toBe('ListenBrainz에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요. 전에 가져온 기록은 그대로예요.');
     expect(document.activeElement!.textContent).toBe('다시 가져오기');
     expect(linkOf()!.listens.map((l) => l.id)).toEqual([S.s07]);
   });

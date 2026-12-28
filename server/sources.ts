@@ -53,6 +53,29 @@ const array = (value: unknown, what: string): unknown[] => {
 export const escapeLucene = (query: string) => query.replace(/([+\-&|!(){}[\]^"~*?:\\/])/g, '\\$1');
 
 export function createSources(upstream: Upstream) {
+  /**
+   * ④ and ⑤ take many ids at once, and everybody waits in the same line. So ids go along with a request of the same kind that has not
+   * left yet, as long as they fit: one place in the line instead of two. Everybody gets the whole answer and takes what they asked for.
+   */
+  interface Group { key: string; ids: Set<string>; open: boolean }
+  const groups = new Map<string, Group>();
+  let groupNumber = 0;
+  function askTogether(url: string, ids: readonly string[], size: number, bodyOf: (ids: string[]) => unknown, call: Call): Promise<unknown> {
+    const kind = `${call.priority} ${url}`;
+    let group = groups.get(kind);
+    if (!group?.open || new Set([...group.ids, ...ids]).size > size) {
+      group = { key: `together ${++groupNumber} ${url}`, ids: new Set(), open: true };
+      groups.set(kind, group);
+    }
+    const mine = group;
+    for (const id of ids) mine.ids.add(id);
+    const body = () => { mine.open = false; return bodyOf([...mine.ids]); };
+    const leave = () => { mine.open = false; }; // answered, failed or dropped: nobody may join any more
+    const answer = upstream.request(url, { ...call, key: mine.key, body });
+    answer.then(leave, leave);
+    return answer;
+  }
+
   /** ① POST LABS/recording-search/json. At most 10 rows. */
   async function searchRecordings(query: string, call: Call): Promise<RecordingHit[]> {
     const rows = array(await upstream.request(`${LABS}/recording-search/json`, { ...call, body: [{ query }] }), 'recording-search');
@@ -105,8 +128,7 @@ export function createSources(upstream: Upstream) {
     const result = new Map<string, RecordingMetadata | null>();
     if (ids.length === 0) return result;
     if (ids.length > METADATA_BATCH) throw new RangeError(`at most ${METADATA_BATCH} ids`);
-    const body = { recording_mbids: ids, inc: 'tag artist release' };
-    const answer = await upstream.request(`${LB}/metadata/recording/`, { ...call, body });
+    const answer = await askTogether(`${LB}/metadata/recording/`, ids, METADATA_BATCH, (all) => ({ recording_mbids: all, inc: 'tag artist release' }), call);
     if (!isRecord(answer)) throw bad('metadata is not an object');
     for (const id of ids) {
       const entry = answer[id];
@@ -170,9 +192,10 @@ export function createSources(upstream: Upstream) {
     const result = new Map<string, number | null>();
     if (ids.length === 0) return result;
     if (ids.length > POPULARITY_BATCH) throw new RangeError(`at most ${POPULARITY_BATCH} ids`);
-    const rows = array(await upstream.request(`${LB}/popularity/recording`, { ...call, body: { recording_mbids: ids } }), 'popularity');
+    const rows = array(await askTogether(`${LB}/popularity/recording`, ids, POPULARITY_BATCH, (all) => ({ recording_mbids: all }), call), 'popularity');
+    const wanted = new Set(ids);
     for (const row of rows) {
-      if (!isRecord(row) || !isId(row.recording_mbid)) continue;
+      if (!isRecord(row) || !isId(row.recording_mbid) || !wanted.has(row.recording_mbid)) continue;
       const count = row.total_listen_count;
       result.set(row.recording_mbid, typeof count === 'number' && Number.isFinite(count) ? Math.max(0, Math.round(count)) : null);
     }

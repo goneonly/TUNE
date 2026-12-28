@@ -11,7 +11,7 @@ import {
   choose, cleanName, eraLabel, FIRST_BIRTH_YEAR, nameProblem, nextStrength, readBirthYear, type Profile,
 } from './profile';
 import { asksServices, LOCAL_DELAY_MS, REMOTE_DELAY_MS } from './search';
-import { asObject, fitName } from './text';
+import { asObject, fitName, fitWords } from './text';
 import './signup-enter.css';
 
 export interface SignupOptions {
@@ -54,9 +54,15 @@ export const WAITING_TITLE = '나만의 그래프를 만들고 있어요';
 export const ARTISTS_FAILED = '가수를 불러오지 못했어요';
 /** While the graph is made (up to 20 seconds) a short sentence changes every few seconds, and stays on the last one. */
 export const WAITING_HINTS = ['고른 가수의 노래를 찾고 있어요', '비슷한 노래를 모으고 있어요', '곧 그래프가 나와요', '조금 더 걸리고 있어요'];
+/** The first sentence when no artist was chosen; a genre always is. */
+export const WAITING_GENRES = '고른 장르의 노래를 찾고 있어요';
 export const HINT_MS = 4000;
 /** What a screen reader hears, once, instead of every change. */
 export const WAITING_SPOKEN = '몇 초 걸릴 수 있어요. 잠시만 기다려 주세요.';
+
+/** Room for a name in a bubble that is not chosen, and the size of its letters (style.css, .bubble). On a phone both are smaller by about the same share. */
+const BUBBLE_WIDTH = 86;
+const BUBBLE_FONT = 15;
 
 /** The opening of the first screen, and the change from one question to another (signup-enter.css). */
 export const ENTER_MS = 1600;
@@ -119,8 +125,10 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   function fillBubble(button: HTMLElement, key: string, name: string, level: Strength | 0, mark: string): void {
     button.dataset.key = key;
     setAttrs(button, { 'data-level': level, 'aria-pressed': String(level > 0), 'aria-label': level && mark ? `${name}, ${mark.replace(/[^가-힣 ]/g, '').trim()}` : name, title: name });
-    button.replaceChildren(h('span', { class: 'bubble' },
-      h('span', { class: 'bubble-name' }, ...name.split(/(?<=·)/).flatMap((part, i) => (i ? [h('wbr'), part] : [part]))),
+    const { share, text } = fitWords(name, BUBBLE_WIDTH, BUBBLE_FONT);
+    const label = h('span', { class: 'bubble-name' }, ...text.split(/(?<=·)/).flatMap((part, i) => (i ? [h('wbr'), part] : [part])));
+    if (share < 1) label.style.setProperty('--fit', String(share));
+    button.replaceChildren(h('span', { class: 'bubble' }, label,
       level ? h('span', { class: 'bubble-mark' }, mark) : null));
   }
   const bubbles = (label: string, onPress: (key: string) => void) => {
@@ -573,7 +581,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   /** The sentences are for the eyes (aria-hidden); the one calm sentence for the ears is a separate, still text. */
   function hints(): HTMLElement[] {
     let at = 0;
-    const text = h('p', { class: 'waiting-hint', 'aria-hidden': 'true' }, WAITING_HINTS[0]!);
+    const text = h('p', { class: 'waiting-hint', 'aria-hidden': 'true' }, Object.keys(liked).length ? WAITING_HINTS[0]! : WAITING_GENRES);
     hintTimer = setInterval(() => {
       if (at >= WAITING_HINTS.length - 1) return stopHints();
       text.textContent = WAITING_HINTS[++at]!;

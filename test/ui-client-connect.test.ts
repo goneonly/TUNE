@@ -55,3 +55,24 @@ describe('importListens', () => {
     expect(outcome).toMatchObject({ code: 'timeout' });
   });
 });
+
+describe('matchTracks', () => {
+  const tracks = [{ title: 'T', artist: 'A' }, { title: 'U', artist: 'B', mbid: ID }];
+  const answer = { ids: [ID, null], songs: [{ id: ID, title: 'T', artist: 'A' }], degraded: false };
+
+  it('sends the names and nothing else', async () => {
+    const { api, fetchMock } = client(() => json(answer));
+    const extra = { tracks: tracks.map((track) => ({ ...track, at: 5, ip: '203.0.113.9' })), file: 'x.zip' };
+    expect(await api.matchTracks!(extra, signal())).toEqual(answer);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect([url, init!.method]).toEqual(['/api/connect/file/match', 'POST']);
+    expect(JSON.parse(String(init!.body))).toEqual({ tracks });
+  });
+
+  it('checks the shape of the answer', async () => {
+    for (const bad of [{ ...answer, ids: [ID] }, { ...answer, ids: ['x', null] }, { ...answer, songs: null }, { ...answer, degraded: 1 }]) {
+      const { api } = client(() => json(bad));
+      await expect(api.matchTracks!({ tracks }, signal())).rejects.toMatchObject({ code: 'bad_response' });
+    }
+  });
+});

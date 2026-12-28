@@ -24,6 +24,8 @@ const LABEL_INSET = 6;
  */
 const FLAT = 0.72;
 const TICKS = 240;
+/** So many of them are one step of layoutSteps. */
+const STEP_TICKS = 80;
 
 // Tuned on the real trees until they looked like the reference: long main branches that end in small fans.
 // Lengths are in units of the even spacing between nodes.
@@ -56,6 +58,11 @@ const WALL = 1;
 const SPACE = 3;
 /** At most this much of it may be missing in the end. */
 const SLACK = 1.5;
+/**
+ * Most pairs of a node and a line are far apart, and comparing the node with the box around the line shows it at once. This much
+ * room (px) for rounding errors makes sure that only pairs are skipped that the exact distance would skip as well.
+ */
+const FAR_ENOUGH = 1e-6;
 const CLEAR_TICKS = 25;
 /** Furthest move in one of these ticks, in px. */
 const CLEAR_STEP = 5;
@@ -83,6 +90,11 @@ const OFF_CENTRE = 0.2;
 const HOPELESS = 0.5;
 /** A first attempt in trouble says little (a deep tree on a narrow view was fine from the second angle): this many are made before giving up. */
 const PATIENCE = 2;
+/** Places that are tried for a leaf or twig: around its parent, at these shares of the length of its line. */
+const REHANG_LENGTHS = [1, 0.75, 1.3, 0.55, 1.7, 2.2, 3, 4];
+const REHANG_ANGLES = 48;
+const COS = Array.from({ length: REHANG_ANGLES }, (_, k) => Math.cos((k * Math.PI) / 24));
+const SIN = Array.from({ length: REHANG_ANGLES }, (_, k) => Math.sin((k * Math.PI) / 24));
 /** Size up to which a branch may be hung elsewhere as a whole. */
 const TWIG = 6;
 const GREY: Size = { width: 14, height: 5 };
@@ -137,6 +149,17 @@ const KIN_BY_TURN = [1, 1, 0.5, 0.5];
 export function layoutTree(
   nodes: readonly LayoutNode[], root: string, view: Size, sizeOf: (id: string) => NodeBox = () => GREY,
 ): Map<string, Point> {
+  const steps = layoutSteps(nodes, root, view, sizeOf);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The same in short steps of about a hundredth of a second, so that the page can go on in between (select.ts). */
+export function* layoutSteps(
+  nodes: readonly LayoutNode[], root: string, view: Size, sizeOf: (id: string) => NodeBox = () => GREY,
+): Generator<void, Map<string, Point>> {
   const tree = readTree(nodes, root);
   const n = tree.ids.length;
   if (!n) return new Map();
@@ -153,8 +176,17 @@ export function layoutTree(
     // The patient attempts begin with the angles without a pull between kinds: a graph that failed so far most often comes out clean there.
     const angle = hasty ? turn : (turn - HASTY_TURNS + KIN_BY_TURN.length) % (portrait ? PORTRAIT_TURNS : TURNS);
     const { x, y } = fan(tree, box, angle);
-    relax(tree, x, y, box, core, portrait, KIN_BY_TURN[angle] ?? 0, portrait && hasty ? PORTRAIT_PUSH : WALL);
-    const stuck = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * flat), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height), hasty);
+    const move = relax(tree, x, y, box, core, portrait, KIN_BY_TURN[angle] ?? 0, portrait && hasty ? PORTRAIT_PUSH : WALL);
+    for (let tick = 0; tick < TICKS; tick += STEP_TICKS) {
+      yield;
+      move(tick, tick + STEP_TICKS);
+    }
+    const free = clear(tree, x, y, box, sizes.map((s) => (s.width / 2) * flat), sizes.map((s) => s.height / 2), sizes.map((s) => !s.minor && s.height > GREY.height), hasty);
+    let stuck: number | null = null;
+    while (stuck === null) {
+      yield;
+      stuck = free();
+    }
     const off = Math.max(Math.abs(x[0]! / box.w), Math.abs(y[0]! / box.h));
     const faults = stuck + countCrossings(tree, x, y) + (off > OFF_CENTRE ? 1 + off : 0);
     const edge = portrait ? edgeShare(x, y, box) : 0;
@@ -299,10 +331,11 @@ function fan({ ids, children, size, parent }: Tree, box: { w: number; h: number 
 }
 
 /**
+ * Returns what does the ticks `from` up to `to`; all TICKS have to be done, in order.
  * Moves the nodes in place, around 0,0 and inside the box. `core` is the radius of the root: its lines start at its edge.
  * `kin` 0..1: how much the kinds of the nodes count. `push`: how hard the walls push back.
  */
-function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, portrait: boolean, kin: number, push: number): void {
+function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, core: number, portrait: boolean, kin: number, push: number): (from: number, to: number) => void {
   const n = ids.length;
   /** Distance between neighbours if the nodes were spread evenly. */
   const gap = Math.min(70, Math.sqrt((box.w * box.h) / n));
@@ -332,98 +365,116 @@ function relax({ ids, parent, loose, size, children, stretch: full, kind }: Tree
   const members = new Float64Array(KINDS);
   for (const k of kind) if (k >= 0) members[k]!++;
 
-  for (let tick = 0; tick < TICKS; tick++) {
-    const most = gap * (0.03 + 0.7 * (1 - tick / TICKS));
-    const floor = gap * FLOOR * Math.min(1, tick / RAMP);
-    fx.fill(0);
-    fy.fill(0);
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const dx = x[i]! - x[j]!;
-        const dy = y[i]! - y[j]!;
-        const d2 = dx * dx + dy * dy + 0.01;
-        if (d2 > reach2) continue;
-        let push = CHARGE * weight[i]! * weight[j]! * gap * gap * (1 / d2 - 1 / reach2);
-        if (kind[i]! >= 0 && kind[j]! >= 0) push *= kind[i] === kind[j] ? family : strangers;
+  return (from, to) => {
+    for (let tick = from; tick < to; tick++) {
+      const most = gap * (0.03 + 0.7 * (1 - tick / TICKS));
+      const floor = gap * FLOOR * Math.min(1, tick / RAMP);
+      fx.fill(0);
+      fy.fill(0);
+      for (let i = 0; i < n; i++) {
+        const xi = x[i]!;
+        const yi = y[i]!;
+        const kindI = kind[i]!;
+        const charge = CHARGE * weight[i]!;
         const clear = i ? CLEAR : CLEAR + core;
-        if (d2 < clear * clear) push += clear / Math.sqrt(d2) - 1;
-        fx[i]! += dx * push; fy[i]! += dy * push;
-        fx[j]! -= dx * push; fy[j]! -= dy * push;
-      }
-    }
-    guard.reset();
-    for (let b = 1; b < n; b++) {
-      if (loose[b]) continue;
-      const a = parent[b]!;
-      const ax = x[a]!;
-      const ay = y[a]!;
-      const dx = x[b]! - ax;
-      const dy = y[b]! - ay;
-      const len2 = dx * dx + dy * dy + 1e-12;
-      const d = Math.sqrt(len2);
-      // A strong line also holds harder, or the push around the root would undo its shorter length.
-      const pull = (PULL * Math.min(STIFF, stretch[b]! ** -2) * (d - length[b]!)) / d;
-      fx[b]! -= dx * pull; fy[b]! -= dy * pull;
-      fx[a]! += dx * pull; fy[a]! += dy * pull;
-      const g = parent[a]!;
-      if (g >= 0 && !loose[a]) {
-        const hx = x[b]! - x[g]!;
-        const hy = y[b]! - y[g]!;
-        const h = Math.hypot(hx, hy) + 1e-9;
-        const want = STRAIGHT * (length[a]! + length[b]!);
-        if (h < want) {
-          const push = (BEND * (want - h)) / h;
-          fx[b]! += hx * push; fy[b]! += hy * push;
-          fx[g]! -= hx * push; fy[g]! -= hy * push;
+        const clear2 = clear * clear;
+        let fxi = fx[i]!;
+        let fyi = fy[i]!;
+        for (let j = i + 1; j < n; j++) {
+          const dx = xi - x[j]!;
+          const dy = yi - y[j]!;
+          const d2 = dx * dx + dy * dy + 0.01;
+          if (d2 > reach2) continue;
+          let push = charge * weight[j]! * gap * gap * (1 / d2 - 1 / reach2);
+          if (kindI >= 0 && kind[j]! >= 0) push *= kindI === kind[j]! ? family : strangers;
+          if (d2 < clear2) push += clear / Math.sqrt(d2) - 1;
+          fxi += dx * push; fyi += dy * push;
+          fx[j]! -= dx * push; fy[j]! -= dy * push;
         }
+        fx[i] = fxi;
+        fy[i] = fyi;
       }
+      guard.reset();
       const seen = Math.max(near, 2.5 * most);
       const seen2 = seen * seen;
-      for (let v = 0; v < n; v++) {
-        if (v === a || v === b) continue;
-        const px = x[v]! - ax;
-        const py = y[v]! - ay;
-        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
-        const ox = px - t * dx;
-        const oy = py - t * dy;
-        const o2 = ox * ox + oy * oy;
-        if (o2 > seen2) continue;
-        const o = Math.sqrt(o2) + 1e-9;
-        guard.add(v, b, Math.max(0, o - floor), ox / o, oy / o);
-        if (o < near && t > 0 && t < 1) {
-          const push = (EDGE * (near - o)) / o;
-          fx[v]! += ox * push; fy[v]! += oy * push;
-          fx[a]! -= ox * push * (1 - t); fy[a]! -= oy * push * (1 - t);
-          fx[b]! -= ox * push * t; fy[b]! -= oy * push * t;
+      for (let b = 1; b < n; b++) {
+        if (loose[b]) continue;
+        const a = parent[b]!;
+        const ax = x[a]!;
+        const ay = y[a]!;
+        const dx = x[b]! - ax;
+        const dy = y[b]! - ay;
+        const len2 = dx * dx + dy * dy + 1e-12;
+        const d = Math.sqrt(len2);
+        // A strong line also holds harder, or the push around the root would undo its shorter length.
+        const pull = (PULL * Math.min(STIFF, stretch[b]! ** -2) * (d - length[b]!)) / d;
+        fx[b]! -= dx * pull; fy[b]! -= dy * pull;
+        fx[a]! += dx * pull; fy[a]! += dy * pull;
+        const g = parent[a]!;
+        if (g >= 0 && !loose[a]) {
+          const hx = x[b]! - x[g]!;
+          const hy = y[b]! - y[g]!;
+          const h = Math.hypot(hx, hy) + 1e-9;
+          const want = STRAIGHT * (length[a]! + length[b]!);
+          if (h < want) {
+            const push = (BEND * (want - h)) / h;
+            fx[b]! += hx * push; fy[b]! += hy * push;
+            fx[g]! -= hx * push; fy[g]! -= hy * push;
+          }
+        }
+        const left = Math.min(ax, x[b]!) - seen - FAR_ENOUGH;
+        const right = Math.max(ax, x[b]!) + seen + FAR_ENOUGH;
+        const top = Math.min(ay, y[b]!) - seen - FAR_ENOUGH;
+        const bottom = Math.max(ay, y[b]!) + seen + FAR_ENOUGH;
+        for (let v = 0; v < n; v++) {
+          const xv = x[v]!;
+          if (xv < left || xv > right) continue;
+          const yv = y[v]!;
+          if (yv < top || yv > bottom || v === a || v === b) continue;
+          const px = xv - ax;
+          const py = yv - ay;
+          const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
+          const ox = px - t * dx;
+          const oy = py - t * dy;
+          const o2 = ox * ox + oy * oy;
+          if (o2 > seen2) continue;
+          const o = Math.sqrt(o2) + 1e-9;
+          guard.add(v, b, Math.max(0, o - floor), ox / o, oy / o);
+          if (o < near && t > 0 && t < 1) {
+            const push = (EDGE * (near - o)) / o;
+            fx[v]! += ox * push; fy[v]! += oy * push;
+            fx[a]! -= ox * push * (1 - t); fy[a]! -= oy * push * (1 - t);
+            fx[b]! -= ox * push * t; fy[b]! -= oy * push * t;
+          }
         }
       }
-    }
-    const pull = KIN * kin * Math.min(1, tick / KIN_RAMP);
-    if (pull > 0) {
-      middleX.fill(0);
-      middleY.fill(0);
-      for (let i = 1; i < n; i++) {
-        const k = kind[i]!;
-        if (k >= 0) { middleX[k]! += x[i]! / members[k]!; middleY[k]! += y[i]! / members[k]!; }
+      const pull = KIN * kin * Math.min(1, tick / KIN_RAMP);
+      if (pull > 0) {
+        middleX.fill(0);
+        middleY.fill(0);
+        for (let i = 1; i < n; i++) {
+          const k = kind[i]!;
+          if (k >= 0) { middleX[k]! += x[i]! / members[k]!; middleY[k]! += y[i]! / members[k]!; }
+        }
+        for (let i = 1; i < n; i++) {
+          const k = kind[i]!;
+          if (k >= 0) { fx[i]! += (middleX[k]! - x[i]!) * pull; fy[i]! += (middleY[k]! - y[i]!) * pull; }
+        }
       }
-      for (let i = 1; i < n; i++) {
-        const k = kind[i]!;
-        if (k >= 0) { fx[i]! += (middleX[k]! - x[i]!) * pull; fy[i]! += (middleY[k]! - y[i]!) * pull; }
+      fx[0]! -= x[0]! * CENTRE;
+      fy[0]! -= y[0]! * CENTRE;
+      for (let i = 0; i < n; i++) {
+        const wx = box.w / 2 - Math.abs(x[i]!);
+        const wy = box.h / 2 - Math.abs(y[i]!);
+        if (wx < wall) fx[i]! -= Math.sign(x[i]!) * push * (wall - wx);
+        if (wy < wall) fy[i]! -= Math.sign(y[i]!) * push * (wall - wy);
+        const step = Math.min(1, most / (Math.hypot(fx[i]!, fy[i]!) + 1e-9));
+        fx[i]! *= step;
+        fy[i]! *= step;
       }
+      guard.move(x, y, fx, fy);
     }
-    fx[0]! -= x[0]! * CENTRE;
-    fy[0]! -= y[0]! * CENTRE;
-    for (let i = 0; i < n; i++) {
-      const wx = box.w / 2 - Math.abs(x[i]!);
-      const wy = box.h / 2 - Math.abs(y[i]!);
-      if (wx < wall) fx[i]! -= Math.sign(x[i]!) * push * (wall - wx);
-      if (wy < wall) fy[i]! -= Math.sign(y[i]!) * push * (wall - wy);
-      const step = Math.min(1, most / (Math.hypot(fx[i]!, fy[i]!) + 1e-9));
-      fx[i]! *= step;
-      fy[i]! *= step;
-    }
-    guard.move(x, y, fx, fy);
-  }
+  };
 }
 
 /** Carries out the steps of all nodes at once, cut down so that no node gets across a line or out of the box. */
@@ -471,16 +522,24 @@ class Guard {
     // Written out instead of a helper: these are the most frequent steps of the whole layout.
     for (const last of [false, true]) {
       for (let k = 0; k < count; k++) {
+        const v = node[k]!;
         const b = line[k]!;
+        const a = parent[b]!;
         const room = free[k]!;
-        for (let end = 0; end < 3; end++) {
-          const i = end === 0 ? node[k]! : end === 1 ? b : parent[b]!;
-          const dirX = end === 0 ? -ux[k]! : ux[k]!;
-          const dirY = end === 0 ? -uy[k]! : uy[k]!;
-          const go = fx[i]! * dirX + fy[i]! * dirY;
-          if (go <= room) continue;
-          if (last) scale[i] = Math.min(scale[i]!, room / go);
-          else { fx[i]! -= dirX * (go - room); fy[i]! -= dirY * (go - room); }
+        const dirX = ux[k]!;
+        const dirY = uy[k]!;
+        // The node towards the line, then the two ends of the line towards the node.
+        let go = -(fx[v]! * dirX + fy[v]! * dirY);
+        if (go > room) {
+          if (last) { if (room / go < scale[v]!) scale[v] = room / go; } else { fx[v]! += dirX * (go - room); fy[v]! += dirY * (go - room); }
+        }
+        go = fx[b]! * dirX + fy[b]! * dirY;
+        if (go > room) {
+          if (last) { if (room / go < scale[b]!) scale[b] = room / go; } else { fx[b]! -= dirX * (go - room); fy[b]! -= dirY * (go - room); }
+        }
+        go = fx[a]! * dirX + fy[a]! * dirY;
+        if (go > room) {
+          if (last) { if (room / go < scale[a]!) scale[a] = room / go; } else { fx[a]! -= dirX * (go - room); fy[a]! -= dirY * (go - room); }
         }
       }
       for (let i = 0; i < n; i++) {
@@ -501,21 +560,27 @@ class Guard {
 
 /**
  * Frees every drawn box of lines and other boxes: by small shifts, or else by hanging a leaf or twig elsewhere around its parent.
- * Returns the number of nodes that are still too close to something. `hasty`: ends as soon as success has become unlikely.
+ * Returns what does one round: it gives null while there is more to do, and in the end the number of nodes that are still too close
+ * to something. `hasty`: ends as soon as success has become unlikely.
  */
 function clear(
   tree: Tree, x: Float64Array, y: Float64Array, box: { w: number; h: number }, halfW: number[], halfH: number[], named: boolean[], hasty: boolean,
-): number {
+): () => number | null {
   const { ids, parent, loose, children, size } = tree;
   const n = ids.length;
   const guard = new Guard(parent, box);
   const fx = new Float64Array(n);
   const fy = new Float64Array(n);
+  const reaches = Float64Array.from(halfW, (w, v) => w + halfH[v]! + SPACE + 3 * CLEAR_STEP);
+  /** Two nodes further apart sideways than the half width of one and this have nothing to do with each other. */
+  const widest = Math.max(...halfW) + NAME_SPACE + FAR_ENOUGH;
   let yielding = false;
   const stuck = new Set<number>();
   let least = Infinity;
   let idle = 0;
-  for (let round = 0; round < ROUNDS; round++) {
+  let blocker = 0;
+  let round = 0;
+  return () => {
     for (let tick = 0; tick < CLEAR_TICKS; tick++) {
       stuck.clear();
       const naming = !round && tick < NAME_TICKS;
@@ -524,9 +589,13 @@ function clear(
       fy.fill(0);
       guard.reset();
       for (let i = 0; i < n; i++) {
+        const xi = x[i]!;
+        const yi = y[i]!;
+        const wide = halfW[i]! + widest;
         for (let j = i + 1; j < n; j++) {
-          const dx = x[i]! - x[j]!;
-          const dy = y[i]! - y[j]!;
+          const dx = xi - x[j]!;
+          if (dx > wide || dx < -wide) continue;
+          const dy = yi - y[j]!;
           const space = naming && named[i] && named[j] ? NAME_SPACE : SPACE;
           const px = halfW[i]! + halfW[j]! + space - Math.abs(dx);
           const py = halfH[i]! + halfH[j]! + space - Math.abs(dy);
@@ -547,11 +616,18 @@ function clear(
         const dx = x[b]! - ax;
         const dy = y[b]! - ay;
         const len2 = dx * dx + dy * dy + 1e-12;
+        const left = Math.min(ax, x[b]!) - FAR_ENOUGH;
+        const right = Math.max(ax, x[b]!) + FAR_ENOUGH;
+        const top = Math.min(ay, y[b]!) - FAR_ENOUGH;
+        const bottom = Math.max(ay, y[b]!) + FAR_ENOUGH;
         for (let v = 0; v < n; v++) {
-          if (v === a || v === b) continue;
-          const reach = halfW[v]! + halfH[v]! + SPACE + 3 * CLEAR_STEP;
-          const px = x[v]! - ax;
-          const py = y[v]! - ay;
+          const reach = reaches[v]!;
+          const xv = x[v]!;
+          if (xv + reach < left || xv - reach > right) continue;
+          const yv = y[v]!;
+          if (yv + reach < top || yv - reach > bottom || v === a || v === b) continue;
+          const px = xv - ax;
+          const py = yv - ay;
           const t = Math.max(0, Math.min(1, (px * dx + py * dy) / len2));
           const ox = px - t * dx;
           const oy = py - t * dy;
@@ -582,11 +658,11 @@ function clear(
       }
       guard.move(x, y, fx, fy);
     }
-    if (stuck.size > HOPELESS * n) break;
+    if (stuck.size > HOPELESS * n) return stuck.size;
     // Rounds that free nobody only take time: another angle is the better chance.
     idle = stuck.size < least ? 0 : idle + 1;
     least = Math.min(least, stuck.size);
-    if (hasty && (idle >= IDLE_ROUNDS || (round >= LATE_ROUND && stuck.size > LATE * n))) break;
+    if (hasty && (idle >= IDLE_ROUNDS || (round >= LATE_ROUND && stuck.size > LATE * n))) return stuck.size;
     let moved = false;
     for (const most of [1, TWIG]) {
       if (moved) break;
@@ -594,8 +670,8 @@ function clear(
     }
     // Otherwise the leaves in the way have to give in; the next round finds them a place again.
     yielding = !moved;
-  }
-  return stuck.size;
+    return ++round < ROUNDS ? null : stuck.size;
+  };
 
   /** Moves a leaf or twig to the closest place around its parent where it is in nobody's way, if there is one. */
   function rehang(top: number): boolean {
@@ -603,48 +679,63 @@ function clear(
     const twig = [top];
     for (const i of twig) twig.push(...children[i]!);
     const length = Math.hypot(x[top]! - x[a]!, y[top]! - y[a]!);
-    const moves: { x: number; y: number }[] = [];
-    for (const stretch of [1, 0.75, 1.3, 0.55, 1.7, 2.2, 3, 4]) {
-      for (let k = 0; k < 48; k++) {
-        moves.push({
-          x: x[a]! + length * stretch * Math.cos((k * Math.PI) / 24) - x[top]!,
-          y: y[a]! + length * stretch * Math.sin((k * Math.PI) / 24) - y[top]!,
-        });
+    const moves: Move[] = [];
+    // Neighbouring places are mostly blocked by the same node, so the last one found is asked first.
+    blocker = 0;
+    for (const stretch of REHANG_LENGTHS) {
+      for (let k = 0; k < REHANG_ANGLES; k++) {
+        const mx = x[a]! + length * stretch * COS[k]! - x[top]!;
+        const my = y[a]! + length * stretch * SIN[k]! - y[top]!;
+        if (fits(twig, mx, my, SPACE - SLACK)) moves.push({ x: mx, y: my, xx: mx ** 2, yy: my ** 2 });
       }
     }
-    moves.sort((p, q) => p.x ** 2 + p.y ** 2 - q.x ** 2 - q.y ** 2);
-    const fits = (space: number) => moves.find((m) => twig.every((i) => isFree(i, twig, m, space)));
-    const move = fits(SPACE) ?? fits(SPACE - SLACK);
-    if (!move) return false;
+    if (!moves.length) return false;
+    moves.sort((p, q) => p.xx + p.yy - q.xx - q.yy);
+    const move = moves.find((m) => fits(twig, m.x, m.y, SPACE)) ?? moves[0]!;
     for (const i of twig) { x[i]! += move.x; y[i]! += move.y; }
     return true;
   }
 
-  /** Whether node `i` of the twig and the line to it would be clear of everything after the move. */
-  function isFree(i: number, twig: readonly number[], move: Point, space: number): boolean {
-    const px = x[i]! + move.x;
-    const py = y[i]! + move.y;
-    if (Math.abs(px) > box.w / 2 || Math.abs(py) > box.h / 2) return false;
-    const a = parent[i]!;
-    const along = i === twig[0] ? 0 : 1;
-    const ax = x[a]! + along * move.x;
-    const ay = y[a]! + along * move.y;
-    for (let v = 0; v < n; v++) {
-      if (v === i) continue;
-      if (twig.includes(v)) {
-        if (!along && hits(ax, ay, px, py, x[v]! + move.x, y[v]! + move.y, halfW[v]! + space, halfH[v]! + space)) return false;
-        continue;
+  /** Whether the twig and the lines to it would be clear of everything after the move. */
+  function fits(twig: readonly number[], mx: number, my: number, space: number): boolean {
+    for (const i of twig) {
+      const px = x[i]! + mx;
+      const py = y[i]! + my;
+      if (Math.abs(px) > box.w / 2 || Math.abs(py) > box.h / 2) return false;
+      const a = parent[i]!;
+      const along = i !== twig[0];
+      const ax = along ? x[a]! + mx : x[a]!;
+      const ay = along ? y[a]! + my : y[a]!;
+      const wide = halfW[i]! + space;
+      const high = halfH[i]! + space;
+      if (blocks(blocker, i, a, along, twig, px, py, ax, ay, mx, my, space, wide, high)) return false;
+      for (let v = 0; v < n; v++) {
+        if (blocks(v, i, a, along, twig, px, py, ax, ay, mx, my, space, wide, high)) { blocker = v; return false; }
       }
-      if (Math.abs(px - x[v]!) < halfW[i]! + halfW[v]! + space && Math.abs(py - y[v]!) < halfH[i]! + halfH[v]! + space) return false;
-      if (v !== a && hits(ax, ay, px, py, x[v]!, y[v]!, halfW[v]! + space, halfH[v]! + space)) return false;
-      const b = parent[v]!;
-      if (b < 0 || loose[v]) continue;
-      if (hits(x[b]!, y[b]!, x[v]!, y[v]!, px, py, halfW[i]! + space, halfH[i]! + space)) return false;
-      if (v !== a && b !== a && crosses(ax, ay, px, py, x[b]!, y[b]!, x[v]!, y[v]!)) return false;
     }
     return true;
   }
+
+  /** Whether node `v` or the line to it is in the way of node `i` of the twig at px,py with its line from ax,ay. */
+  function blocks(
+    v: number, i: number, a: number, along: boolean, twig: readonly number[], px: number, py: number, ax: number, ay: number,
+    mx: number, my: number, space: number, wide: number, high: number,
+  ): boolean {
+    if (v === i) return false;
+    const xv = x[v]!;
+    const yv = y[v]!;
+    if (twig.length > 1 && twig.includes(v)) return !along && hits(ax, ay, px, py, xv + mx, yv + my, halfW[v]! + space, halfH[v]! + space);
+    if (Math.abs(px - xv) < halfW[i]! + halfW[v]! + space && Math.abs(py - yv) < halfH[i]! + halfH[v]! + space) return true;
+    if (v !== a && hits(ax, ay, px, py, xv, yv, halfW[v]! + space, halfH[v]! + space)) return true;
+    const b = parent[v]!;
+    if (b < 0 || loose[v]) return false;
+    const xb = x[b]!;
+    const yb = y[b]!;
+    return hits(xb, yb, xv, yv, px, py, wide, high) || (v !== a && b !== a && crosses(ax, ay, px, py, xb, yb, xv, yv));
+  }
 }
+
+interface Move extends Point { /** Squares of the two parts. */ xx: number; yy: number }
 
 function countCrossings({ ids, parent, loose }: Tree, x: Float64Array, y: Float64Array): number {
   let count = 0;
@@ -701,14 +792,14 @@ export const RIVAL = 14;
  */
 export function placeLabels(
   labels: readonly LabelRequest[], positions: ReadonlyMap<string, Point>, sizeOf: NodeSize, view: Size,
-  links: readonly (readonly [string, string])[] = [],
+  links: readonly (readonly [string, string])[] = [], blocked: readonly Box[] = [],
 ): Map<string, Point> {
   const labelled = new Set(labels.map((l) => l.id));
   const obstacles = [...positions].map(([id, { x, y }]) => ({ id, x, y, ...sizeOf(id), labelled: labelled.has(id) }));
   const lines = links.flatMap(([a, b]) => (positions.has(a) && positions.has(b) ? [{ a, b, from: positions.get(a)!, to: positions.get(b)! }] : []));
   const known = labels.filter((l) => positions.has(l.id));
   const options = known.map((label) => spotsAround(label, positions.get(label.id)!, sizeOf(label.id), view)
-    .map((spot) => ({ ...spot, cost: spot.cost + costOfCovering(spot, label.id, obstacles) + costOfLines(spot, label.id, lines) }))
+    .map((spot) => ({ ...spot, cost: spot.cost + costOfCovering(spot, label.id, obstacles) + costOfLines(spot, label.id, lines) + (blocked.some((other) => overlapArea(spot, other) > 0) ? MISLEADING : 0) }))
     .sort((a, b) => a.cost - b.cost));
 
   const chosen: (Spot | undefined)[] = known.map(() => undefined);

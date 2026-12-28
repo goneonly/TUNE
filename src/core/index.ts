@@ -5,6 +5,7 @@ import { recommendOld } from './old.ts';
 import { recommend } from './recommend.ts';
 import { vectorizeTags } from './tags.ts';
 import type { TagVector } from './tags.ts';
+import { chosenSmall } from './small-genres.ts';
 import { pickTasteSongs, tasteVector } from './taste.ts';
 import type { Dataset, Recommender } from './types.ts';
 
@@ -23,7 +24,7 @@ export { CATEGORY_ENOUGH, CATEGORY_LEAST, CATEGORY_WANTED, countOfGenre, TOP_CAT
 export type { GenreSongs } from './category.ts';
 export { EVIDENCE_KEYS, mergeEvidence, NO_EVIDENCE, readIntent } from './intent.ts';
 export type { Evidence, Intent } from './intent.ts';
-export { cleanSmall, genreText, SMALL_GENRES, smallGenreLabel, smallGenreOf, smallGenresOf } from './small-genres.ts';
+export { cleanSmall, fewOfSmall, genreText, SMALL_GENRES, smallGenreLabel, smallGenreOf, smallGenresOf } from './small-genres.ts';
 export type { SmallGenreId } from './small-genres.ts';
 export { KOREAN_NAMES } from './aliases.ts';
 export type { TagVector } from './tags.ts';
@@ -39,7 +40,8 @@ export function createRecommender(
     songs,
     links: graph.links,
     recommend: (taste, history, settings, feedback, genre) => recommend(
-      graph, tasteVector(taste.genres, taste.small), pickTasteSongs(graph, songs, taste), cleanHistory(history, songs), settings, feedback, genre),
+      graph, tasteVector(taste.genres, taste.small), pickTasteSongs(graph, songs, taste), cleanHistory(history, songs), settings, feedback, genre,
+      chosenSmall(taste).length > 0 ? (id) => songs.get(id)!.artists[0]!.name : null),
     recommendOld: (history, feedback) => recommendOld(graph, cleanHistory(history, songs), feedback?.removed),
   };
 }
