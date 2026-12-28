@@ -66,6 +66,8 @@ describe('a stored profile', () => {
 
   it('sends only the taste to the server: no name, no year of birth, no artist names', () => {
     expect(Object.keys(tasteOf(good)).sort()).toEqual(['artists', 'eras', 'genres']);
+    expect(tasteOf({ ...good, small: ['cool jazz'] })).toEqual({ ...tasteOf(good), small: ['cool jazz'] });
+    expect(tasteOf({ ...good, small: [] })).toEqual(tasteOf(good));
     expect(JSON.stringify(tasteOf(good))).not.toContain('지원');
     expect(JSON.stringify(tasteOf(good))).not.toContain('BTS');
     expect(JSON.stringify(tasteOf(good))).not.toContain('youtube');

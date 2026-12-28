@@ -165,6 +165,7 @@ describe('cache: removal never breaks anything', () => {
     const pool = createPoolService(t.catalog);
     const first = await t.clock.until(pool.build({ taste: { genres: {}, artists: {}, eras: [] }, history: [sid(1)] }, new AbortController().signal));
     expect(first.songs.map((s) => s.id).sort()).toEqual([sid(1), sid(2), sid(3)]);
+    await t.clock.advance(60_000); // the work ahead reads them too
     t.db.flushTouches(t.clock.now()); // the reads are written down with the time of the flush (every CACHE.checkMs)
     await t.clock.advance(2 * CACHE.recentMs);
     const keeper = createCacheKeeper({ db: t.db, stats: t.catalog.stats, dbBytes: 1, now: t.clock.now });

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { PoolResponse } from '../src/api/types';
-import { cleanSmall, createRecommender, DEFAULT_SETTINGS, GENRES, genreText, listenRecap, playedRecap, SMALL_GENRES, smallGenreOf, smallGenresOf } from '../src/core';
+import { cleanSmall, createRecommender, DEFAULT_SETTINGS, fewOfSmall, GENRES, genreText, listenRecap, playedRecap, SMALL_GENRES, smallGenreOf, smallGenresOf } from '../src/core';
 import type { Song, Taste } from '../src/core';
 import { tasteVector } from '../src/core/taste';
 
@@ -73,6 +73,44 @@ describe('the recommendation', () => {
       expect(r.recommend({ ...taste, small: ['roots reggae'] }, history, DEFAULT_SETTINGS)).toEqual(r.recommend(taste, history, DEFAULT_SETTINGS));
     }
     expect(after).toBeGreaterThan(before);
+  });
+});
+
+describe('a chosen small genre', () => {
+  const tag = (name: string, count: number) => ({ name, count });
+  const song = (id: string, artist: string, ...tags: { name: string; count: number }[]): Song =>
+    ({ id, title: id, artist, region: 'OTHER', releaseDate: null, tagOnly: false, tags, artists: [{ id: artist, name: artist }] });
+  const taste = { genres: { jazz: 1 as const }, artists: {}, eras: [], small: ['cool jazz' as const] };
+
+  it('gives no artist more than two of the five, a band with its leader counting as one; without one nothing is limited', () => {
+    const nodes = [
+      ...Array.from({ length: 6 }, (_, i) => song(`a${i}`, i % 2 ? 'Miles Davis' : 'Miles Davis Quintet', tag('jazz', 9), tag('cool jazz', 9))),
+      ...Array.from({ length: 4 }, (_, i) => song(`b${i}`, `Other ${i}`, tag('jazz', 9), tag('cool jazz', 3), tag('swing', 2))),
+    ];
+    const r = createRecommender({ nodes, edges: [] });
+    const davis = (small: boolean) => r.recommend(small ? taste : { ...taste, small: [] }, [], DEFAULT_SETTINGS).recommendations
+      .filter(({ id }) => r.songs.get(id)!.artist.startsWith('Miles')).length;
+    expect(davis(true)).toBe(2);
+    // With nobody else left the places are filled all the same.
+    expect(createRecommender({ nodes: nodes.slice(0, 6), edges: [] }).recommend(taste, [], DEFAULT_SETTINGS).recommendations).toHaveLength(5);
+  });
+
+  it('puts a song that many call so before one with a stray tag', () => {
+    const r = createRecommender({ nodes: [song('stray', 'A', tag('jazz', 9), tag('cool jazz', 1)), song('clear', 'B', tag('jazz', 9), tag('cool jazz', 8)), song('none', 'C', tag('jazz', 9))], edges: [] });
+    const { tasteSongs } = r.recommend(taste, [], DEFAULT_SETTINGS);
+    expect(tasteSongs[0]!.id).toBe('clear');
+    expect(tasteSongs[0]!.share).toBeGreaterThan(2 * tasteSongs[1]!.share);
+  });
+
+  it('is said to have few songs only when others of its big genre stand in for it', () => {
+    const cool = Array.from({ length: 12 }, (_, i) => song(`c${i}`, `C${i}`, tag('jazz', 4), tag('cool jazz', 4)));
+    const stray = song('s', 'S', tag('jazz', 9), tag('cool jazz', 1));
+    const pop = song('p', 'P', tag('pop', 9));
+    expect(fewOfSmall([...cool.slice(0, 3), stray], [cool[0]!, stray], taste)).toEqual([{ small: 'cool jazz', big: 'jazz' }]);
+    expect(fewOfSmall([...cool, stray], [cool[0]!, stray], taste)).toEqual([]); // enough songs
+    expect(fewOfSmall(cool.slice(0, 3), cool.slice(0, 3), taste)).toEqual([]); // all five are clear ones
+    expect(fewOfSmall([...cool.slice(0, 3), pop], [cool[0]!, pop], taste)).toEqual([]); // the listens brought pop, not a lack of songs
+    expect(fewOfSmall([stray], [stray], { ...taste, small: ['ska'] })).toEqual([]); // not below a chosen big genre
   });
 });
 

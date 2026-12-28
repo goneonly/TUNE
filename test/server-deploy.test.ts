@@ -93,7 +93,7 @@ describe('the line to an outside service', () => {
   it('turns requests away at once when it is full; a request that is already waiting can be joined', async () => {
     const clock = createClock();
     const net = createFakeFetch(clock, () => jsonReply({ ok: true }));
-    const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep, maxWaiting: { user: 2, background: 1 } });
+    const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep, maxWaiting: { user: 2, background: 1, ahead: 1 } });
     const ask = (n: number, priority: 'user' | 'background' = 'user') => upstream.request(`https://a.example/${n}`, { priority }).then(() => 'ok', (error) => error.kind as string);
     const first = ask(0);
     await clock.settle();
