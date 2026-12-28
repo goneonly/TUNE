@@ -94,7 +94,7 @@ npm run dev      # 서버와 화면을 함께 띄움 → http://127.0.0.1:5173
 | [가입과 취향 설계](docs/2026-12-25-onboarding-taste-design.md) | 가입 흐름 |
 | [다른 환경 확인](docs/env-check.md) | 브라우저·휴대폰·스크린리더 확인표와 결과 |
 | [백로그](docs/backlog.md) | 남은 일 |
-| [딥러닝 계획](docs/deep-learning-plan.md) | 향후 계획: 딥러닝 취향 알고리즘과 기존 알고리즘 비교 |
+| [딥러닝 계획](docs/deep-learning-plan.md) | 딥러닝을 섞어 비교해 본 계획과 결과 (앱에는 넣지 않음) |
 | [작업 로그](docs/2026-12-26-work-log.md) | 진행 기록과 인수인계 |
 
 설계 문서끼리 다르면 날짜가 나중인 문서가 맞습니다.
