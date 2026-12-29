@@ -17,7 +17,7 @@ import { artistKeys } from './same-artist.ts';
 import { spreadArtists } from './small-seeds.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 import {
-  AHEAD_FIRST, AHEAD_REQUESTS, AHEAD_SONGS, BACKGROUND_LISTS, BRIDGE_ARTISTS, BRIDGE_PERFORMERS, BRIDGE_WEIGHT, DECAY, EXPAND, EXPAND_PHASE_MS, EXPAND_SYNC, EXPAND_WEIGHT, HISTORY_IN_POOL, HISTORY_SEEDS, LIKELY_REQUESTS, METADATA_BATCH,
+  AHEAD_FIRST, AHEAD_REQUESTS, AHEAD_SONGS, BACKGROUND_LISTS, BRIDGE_ARTISTS, BRIDGE_PERFORMERS, BRIDGE_WEIGHT, DECAY, EXPAND, EXPAND_PHASE_MS, EXPAND_SYNC, EXPAND_WEIGHT, HISTORY_IN_POOL, HISTORY_SEEDS, LEARNED_LISTS, LEARNED_LOOK, LEARNED_PLACES, LEARNED_POPULAR, LIKELY_REQUESTS, METADATA_BATCH,
   NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE, SEARCH_PHASE_MS, SEEDS_BESIDE_SMALL, SEEDS_PER_GENRE, SMALL_FILL, SMALL_SEEDS, SMALL_SEEDS_KEPT, SONGS_PER_LIKED_ARTIST, SYNC_LISTS, TTL, UNKNOWN_LISTENS,
 } from './config.ts';
 
@@ -268,6 +268,9 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const genreIds = chosenGenres.flatMap((genre) => genreSongs.get(genre) ?? []);
     const forced = [...new Set([...heard, ...likedIds, ...genreIds])];
 
+    // Songs near the listens by the learned model (docs/impl/dl/in-app.md). Known at once, but nothing waits for them: see step 4.
+    const learned = catalog.model?.find(influence, excluded, LEARNED_LOOK, LEARNED_POPULAR) ?? [];
+
     // ---- Step 2. The lists of the starting songs: stored ones always, the biggest missing ones now, the rest later
     const lists = new Map<string, SimilarEntry[]>();
     for (const [id] of starts) {
@@ -426,10 +429,12 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
       const likely = ranked.filter((id) => recommendable(known.get(id)) || known.get(id)?.meta_at == null).slice(0, POOL_SIZE);
       void catalog.loadSongs(likely.filter((id) => known.get(id)?.meta_at == null).slice(0, METADATA_BATCH), priority, deadline).catch(() => {});
     };
+    // The information about the learned songs comes while those lists are on their way: before, it would hold up the listens (the same service).
+    const early = wanted.length > 0 && (priority === 'ahead' || wanted.length > 2) ? [...forced, ...neighbours.slice(0, NEIGHBOURS_KEPT + 20)] : [];
+    if (early.length + learned.length > 0) prefetch = catalog.loadSongs([...early, ...learned], priority, deadline).catch(() => {});
     if (wanted.length > 0) {
       let still = wanted.length;
-      if (priority === 'ahead' || still > 2) prefetch = catalog.loadSongs([...forced, ...neighbours.slice(0, NEIGHBOURS_KEPT + 20)], priority, deadline).catch(() => {});
-      else if (still === 2) forecast();
+      if (early.length === 0 && still === 2) forecast();
       const fetching = Promise.all(wanted.map(({ id }) => listFor(id).catch(() => null).then(() => { if (--still === 2) forecast(); })));
       await Promise.race([fetching, expandHit]);
     }
@@ -439,7 +444,8 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
       if (stored && stored.length > 0) expandLists.set(id, stored);
       else if (!stored) handOverIds.push(id);
     }
-    await guard(catalog.loadListens(members(expandLists), priority, deadline), undefined);
+    if (learned.length > 0) await prefetch;
+    await guard(catalog.loadListens([...members(expandLists), ...learned], priority, deadline), undefined);
     learnListens(members(expandLists));
     for (const { id: a, value: r0 } of expand) {
       const list = expandLists.get(a);
@@ -451,7 +457,7 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const candidates = [...r].filter(([, value]) => value > 0).map(([id, value]) => ({ id, value })).sort(byValueThenId);
     /** The shipped songs of each chosen small genre: the same ones whatever the services bring, and there when they bring nothing. */
     const smallLines = [...smallSongs.keys()].map((small) => [...(catalog.smallSeeds[small] ?? [])]);
-    const rows = db.getSongs([...forced, ...neighbours, ...candidates.map((c) => c.id), ...smallLines.flat()]);
+    const rows = db.getSongs([...forced, ...neighbours, ...candidates.map((c) => c.id), ...smallLines.flat(), ...learned]);
     const credits = db.songArtists([...rows.keys()]);
     const firstArtistName = (id: string) => credits.get(id)?.[0]?.name ?? mainArtist(rows.get(id)?.artist ?? '');
     // By name, because most candidates are only known by name yet; a credit "X feat. Y" and the artist X count as X.
@@ -516,6 +522,29 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
       put(id, { listened: false, limit: true });
       if (selected.length > before) ordinary.add(id);
     }
+
+    // The songs of the learned model take the places of the last of those. Only songs whose information is there: when the service is slow, the others stay.
+    const learnedIn: string[] = [];
+    const places = Math.min(LEARNED_PLACES, POOL_SIZE - selected.length + ordinary.size);
+    for (const id of learned) {
+      if (learnedIn.length >= places) break;
+      if (inPool.has(id) || !fit(id) || rows.get(id)!.tags === null || !credits.get(id)?.length || isDouble(id) || (perArtist.get(artistKey(id)) ?? 0) >= PER_ARTIST) continue;
+      learnedIn.push(id);
+      inPool.add(id);
+      for (const key of sameSongKeys(id)) songKeys.add(key);
+      perArtist.set(artistKey(id), (perArtist.get(artistKey(id)) ?? 0) + 1);
+    }
+    for (let i = selected.length - 1, over = selected.length + learnedIn.length - POOL_SIZE; over > 0; i--) {
+      const id = selected[i]!;
+      if (!ordinary.has(id)) continue;
+      selected.splice(i, 1);
+      ordinary.delete(id);
+      inPool.delete(id);
+      for (const key of sameSongKeys(id)) songKeys.delete(key);
+      perArtist.set(artistKey(id), perArtist.get(artistKey(id))! - 1);
+      over--;
+    }
+    for (const id of learnedIn) { selected.push(id); ordinary.add(id); }
 
     if (priority === 'user') observe?.({ weights, r, selected: [...selected] });
 
@@ -658,7 +687,9 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const more = request.genre ? await moreOf(request.genre) : null;
     if (deadline.aborted) degraded = true;
 
-    const later = [...new Set(handOverIds)].filter((id) => !cached(id) || stale.includes(id)).slice(0, BACKGROUND_LISTS);
+    const worthAsking = (ids: readonly string[]) => [...new Set(ids)].filter((id) => !cached(id) || stale.includes(id));
+    const forLearned = worthAsking(learnedIn).slice(0, LEARNED_LISTS);
+    const later = [...new Set([...worthAsking(handOverIds).slice(0, BACKGROUND_LISTS - forLearned.length), ...forLearned])];
 
     // The names of the removed songs, for the list of them on the screen. Only what is stored: nothing is asked for.
     const taken = db.getSongs([...excluded]);

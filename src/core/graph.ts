@@ -28,6 +28,19 @@ export interface Graph {
   relation(a: number, b: number): { kind: RelationKind; value: number } | null;
 }
 
+/** The learned value of each pair (key a * n + b with a < b), or null when nothing learned counts. */
+function learnedPairs(learned: Dataset['learned'], index: ReadonlyMap<string, number>, n: number): Map<number, number> | null {
+  if (!learned || !(learned.share > 0)) return null;
+  const values = new Map<number, number>();
+  for (const { source, target, score } of learned.pairs) {
+    const a = index.get(source);
+    const b = index.get(target);
+    if (a === undefined || b === undefined || a === b || Number.isNaN(score)) continue;
+    values.set(Math.min(a, b) * n + Math.max(a, b), Math.min(1, Math.max(0, score)));
+  }
+  return values.size > 0 ? values : null;
+}
+
 export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, TagVector>): Graph {
   const ids = dataset.nodes.map((n) => n.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const index = new Map(ids.map((id, i) => [id, i]));
@@ -83,6 +96,10 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
   }
   const tagSim = (a: number, b: number) => sims[a * n + b]!;
 
+  // Step 3b: what a model learned about pairs (Dataset.learned). Without it nothing below changes.
+  const learned = learnedPairs(dataset.learned, index, n);
+  const share = Math.min(1, dataset.learned?.share ?? 0);
+
   // Step 4: a pair is a candidate through co-listening or through close tags.
   const pairs = new Set<number>(); // a * n + b with a < b
   const addPair = (a: number, b: number) => pairs.add(Math.min(a, b) * n + Math.max(a, b));
@@ -96,18 +113,36 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
       .forEach((b) => addPair(a, b));
   }
   for (const key of relations.keys()) pairs.add(key);
+  if (learned) {
+    const near: { to: number; value: number }[][] = ids.map(() => []);
+    for (const [key, value] of learned) {
+      if (value === 0) continue;
+      const [a, b] = [Math.floor(key / n), key % n];
+      near[a]!.push({ to: b, value });
+      near[b]!.push({ to: a, value });
+    }
+    near.forEach((row, a) => row
+      .sort((x, y) => byValueThenId(x.value, ids[x.to]!, y.value, ids[y.to]!))
+      .slice(0, TOP_LINES)
+      .forEach(({ to }) => addPair(a, to)));
+  }
 
   // Step 5.
-  const weigh = (a: number, b: number) => {
+  const base = (a: number, b: number) => {
     if (totals[a] === 0 || totals[b] === 0) return Math.max(tagSim(a, b), related(a, b));
     if (!hasTags[a] || !hasTags[b]) return coListen(a, b);
     return BETA * coListen(a, b) + (1 - BETA) * tagSim(a, b);
+  };
+  /** A pair without a learned value keeps the weight it has without learning. */
+  const weigh = (a: number, b: number) => {
+    const value = learned?.get(Math.min(a, b) * n + Math.max(a, b));
+    return value === undefined ? base(a, b) : (1 - share) * base(a, b) + share * value;
   };
   const candidates = [...pairs].map((key) => {
     const a = Math.floor(key / n);
     const b = key % n;
     return { a, b, w: weigh(a, b), name: `${ids[a]} ${ids[b]}` };
-  });
+  }).filter((line) => line.w > 0); // only a learned 0 with share 1 can make a line worth nothing
   candidates.sort((x, y) => byValueThenId(x.w, x.name, y.w, y.name));
 
   // Step 6: strongest lines of each song, plus a maximum spanning forest (Kruskal).
@@ -131,7 +166,9 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
   const apart: typeof candidates = [];
   for (let a = 0; a < n; a++) {
     for (let b = a + 1; b < n; b++) {
-      if (find(a) !== find(b) && (tagSim(a, b) > 0 || related(a, b) > 0)) apart.push({ a, b, w: weigh(a, b), name: `${ids[a]} ${ids[b]}` });
+      if (find(a) === find(b) || !(tagSim(a, b) > 0 || related(a, b) > 0)) continue;
+      const w = weigh(a, b);
+      if (w > 0) apart.push({ a, b, w, name: `${ids[a]} ${ids[b]}` });
     }
   }
   apart.sort((x, y) => byValueThenId(x.w, x.name, y.w, y.name));
@@ -145,7 +182,11 @@ export function buildGraph(dataset: Dataset, vectorsById: ReadonlyMap<string, Ta
   const neighbors: Graph['neighbors'] = ids.map(() => []);
   const links = [...kept].map(({ a, b, w }) => {
     const found = relation(a, b);
-    const link: Link = { a: ids[a]!, b: ids[b]!, w, coListen: coListen(a, b), tagSim: tagSim(a, b), ...(found ? { relation: { ...found } } : {}) };
+    const value = learned?.get(Math.min(a, b) * n + Math.max(a, b));
+    const link: Link = {
+      a: ids[a]!, b: ids[b]!, w, coListen: coListen(a, b), tagSim: tagSim(a, b), ...(found ? { relation: { ...found } } : {}),
+      ...(value !== undefined ? { learned: value } : {}),
+    };
     neighbors[a]!.push({ to: b, link });
     neighbors[b]!.push({ to: a, link });
     return link;

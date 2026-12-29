@@ -96,7 +96,15 @@ export interface Dataset {
   listenCounts?: Record<string, number>;
   /** Artist relations (Relation). Without them the graph is exactly what it was. */
   relations?: Relation[];
+  /** What a model learned about pairs of these songs (docs/impl/dl). Without it the graph is exactly what it was. */
+  learned?: Learned;
 }
+
+/**
+ * pairs: source < target, score 0..1 (the cosine of the two learned vectors, below 0 counts as 0). A pair that is not here
+ * keeps its weight. share: the part of the learned value in the weight of a line, 0..1; 0 is the same as no learned values.
+ */
+export interface Learned { pairs: CoListen[]; share: number }
 
 /** An undirected line kept after pruning. */
 export interface Link {
@@ -110,6 +118,8 @@ export interface Link {
   tagSim: number;
   /** The artist relation behind this line, when one counts (value = RELATION_WEIGHT[kind] * strength). */
   relation?: { kind: RelationKind; value: number };
+  /** The learned value of this pair, 0..1, when Dataset.learned has one and counts. */
+  learned?: number;
 }
 
 export interface Settings { alpha: number; d: number; lambda: number }
