@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { plain } from '../scripts/select.mjs';
 import { KOREAN_NAMES } from '../src/core/aliases.ts';
-import { genresOf } from '../src/core/index.ts';
+import { GENRES, genresOf } from '../src/core/index.ts';
 import type { GenreId } from '../src/core/index.ts';
 import { SCHEMA_VERSION, TTL } from './config.ts';
 
@@ -50,6 +50,8 @@ export interface BootstrapSong {
   region: 'KR' | 'OTHER'; releaseDate: string | null; album?: string | null; tags: StoredTags;
   coverRelease?: string; coverId?: number; releaseGroup?: string; lengthMs?: number;
   performers?: string[];
+  /** Added after the first collection (scripts/collect-more.ts). */
+  later?: true;
 }
 export interface Bootstrap {
   version: 1;
@@ -57,6 +59,8 @@ export interface Bootstrap {
   songs: BootstrapSong[];
   lists: Record<string, [string, number][]>;
   genreSeeds: Record<string, string[]>;
+  /** The small genres that the later songs were added for. They stand for no other one (small-seeds.ts). */
+  filled?: string[];
 }
 
 /** The genres of an artist from its tags (design doc 4.1): one value 1 + ln(count) per tag. No usable tag: []. */
@@ -346,6 +350,11 @@ export function openDb(path = ':memory:') {
       `SELECT s.* FROM songs s JOIN song_artists sa ON sa.song_id = s.id AND sa.position = 0 JOIN artists a ON a.id = sa.artist_id
        WHERE s.meta_missing = 0 AND s.tags IS NOT NULL AND a.genres LIKE ? ORDER BY COALESCE(s.listens, 0) DESC, s.id LIMIT ?`,
       `%"${genre}"%`, limit),
+    /** Songs with information that carry this tag themselves, most listened first. */
+    songsTagged: (tag: string, limit: number) => all<SongRow>(
+      `SELECT s.* FROM songs s WHERE s.meta_missing = 0 AND s.tags IS NOT NULL
+         AND EXISTS (SELECT 1 FROM json_each(s.tags, '$.recording') t WHERE json_extract(t.value, '$.tag') = ? AND json_extract(t.value, '$.count') >= 1)
+       ORDER BY COALESCE(s.listens, 0) DESC, s.id LIMIT ?`, tag, limit),
     setTopAt(artistId: string, at: number) {
       run(`INSERT OR IGNORE INTO artists (id, name, search) VALUES (?, '', ' ')`, artistId);
       run('UPDATE artists SET top_at = ? WHERE id = ?', at, artistId);
@@ -510,12 +519,66 @@ export function openDb(path = ':memory:') {
 
 export type Db = ReturnType<typeof openDb>;
 
-/** Puts the songs that ship with the server into an empty store (design doc 4.2). Does nothing otherwise. */
-export function importBootstrap(db: Db, data: Bootstrap): boolean {
-  if (db.songCount() > 0) return false;
+/** The big genres this store knew when its artists got their genres. A small table of its own, so that the schema stays as it is. */
+function knownGenres(db: Db): { read(): Set<string>; write(): void } {
+  db.sqlite.exec('CREATE TABLE IF NOT EXISTS store_notes (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT');
+  return {
+    read() {
+      const row = db.sqlite.prepare("SELECT value FROM store_notes WHERE key = 'genres'").get() as { value: string } | undefined;
+      return new Set(row ? JSON.parse(row.value) as string[] : FIRST_GENRES);
+    },
+    write() {
+      db.sqlite.prepare("INSERT OR REPLACE INTO store_notes (key, value) VALUES ('genres', ?)").run(JSON.stringify(GENRES.map(({ id }) => id)));
+    },
+  };
+}
+/** The genres of the stores from before that table. */
+const FIRST_GENRES = ['kpop', 'pop', 'rock', 'alternative', 'hiphop', 'rnb', 'electronic', 'jazz', 'country', 'metal', 'reggae', 'ballad'];
+
+/** Artists stored before a genre was added get it from the tags that are stored with their songs. Others are left alone. */
+function addNewGenres(db: Db, isNew: (genre: GenreId) => boolean) {
+  const tags = GENRES.filter(({ id }) => isNew(id)).flatMap((genre) => [...genre.tags]);
+  const rows = db.sqlite.prepare(
+    `SELECT sa.artist_id AS id, s.tags,
+       (SELECT COUNT(*) FROM song_artists other WHERE other.song_id = s.id) AS artists
+     FROM songs s JOIN song_artists sa ON sa.song_id = s.id
+     WHERE s.tags IS NOT NULL
+       AND EXISTS (SELECT 1 FROM json_each(s.tags, '$.artist') t WHERE json_extract(t.value, '$.tag') IN (${marks(tags.length)}))
+     ORDER BY s.id`).all(...tags) as { id: string; tags: string; artists: number }[];
+  const update = db.sqlite.prepare('UPDATE artists SET genres = ? WHERE id = ?');
+  const done = new Set<string>();
+  for (const row of rows) {
+    if (done.has(row.id)) continue;
+    // With several artists a tag has to say whose it is.
+    const own = (JSON.parse(row.tags) as StoredTags).artist.filter((t) => t.artist_mbid === row.id || (t.artist_mbid === undefined && row.artists === 1));
+    const genres = genresFromTags(own);
+    if (!genres.some(isNew)) continue;
+    update.run(JSON.stringify(genres), row.id);
+    done.add(row.id);
+  }
+}
+
+/**
+ * Puts the songs that ship with the server into the store (design doc 4.2). A store that is already in use gets the ones it lacks,
+ * so that a new version brings its new songs there too: nothing that it has learned is replaced or removed. Returns how many came.
+ */
+export function importBootstrap(db: Db, data: Bootstrap): number {
+  const isFirst = db.songCount() === 0;
   const at = Date.parse(data.collectedAt) || Date.now();
-  db.transaction(() => {
+  const notes = knownGenres(db);
+  return db.transaction(() => {
+    const known = isFirst ? new Set(GENRES.map(({ id }) => id as string)) : notes.read();
+    const isNew = (genre: GenreId) => !known.has(genre);
+    if (GENRES.some(({ id }) => isNew(id))) addNewGenres(db, isNew);
+    notes.write();
+
+    // Read past getSongs: looking is no use, and must not make a song look recently used.
+    const has = db.sqlite.prepare('SELECT 1 FROM songs WHERE id = ? AND meta_at IS NOT NULL');
+    const artistOf = db.sqlite.prepare('SELECT name, genres FROM artists WHERE id = ?');
+    let added = 0;
     for (const song of data.songs) {
+      if (has.get(song.id)) continue;
+      added++;
       // Part of the sample was collected before ④ was asked for the release: such a song is stored as old, so that the
       // first pool that needs it asks again and gets its album, cover (server/covers.ts) and year.
       const noRelease = !song.album && !song.coverRelease && !song.releaseGroup;
@@ -524,14 +587,20 @@ export function importBootstrap(db: Db, data: Bootstrap): boolean {
         coverRelease: song.coverRelease ?? null, coverId: song.coverId ?? null, releaseGroup: song.releaseGroup ?? null,
         lengthMs: song.lengthMs ?? null,
         region: song.region, tags: song.tags, performers: song.performers ?? null,
-        artists: song.artists.map((artist) => ({
-          ...artist, genres: genresFromTags(song.tags.artist.filter((t) => t.artist_mbid === undefined || t.artist_mbid === artist.id)),
-        })),
+        artists: song.artists.map((artist) => {
+          const stored = isFirst ? undefined : artistOf.get(artist.id) as { name: string; genres: string | null } | undefined;
+          return {
+            id: artist.id, name: stored?.name || artist.name,
+            // What a service told the store about an artist is newer than what ships.
+            genres: stored?.genres && stored.genres !== '[]' ? null
+              : genresFromTags(song.tags.artist.filter((t) => t.artist_mbid === undefined || t.artist_mbid === artist.id)),
+          };
+        }),
       }, noRelease ? at - TTL.song - 1 : at);
     }
     for (const [id, rows] of Object.entries(data.lists)) {
-      db.saveList(id, rows.map(([other, score]) => ({ id: other, score })), at);
+      if (!db.getListState(id)) db.saveList(id, rows.map(([other, score]) => ({ id: other, score })), at);
     }
+    return added;
   });
-  return true;
 }

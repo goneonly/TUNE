@@ -563,7 +563,7 @@ describe('single cases', () => {
     await startSignedUp([], true, api);
     api.hold.add('pool');
     press(card(S.s07));
-    menu('연동하기');
+    menu('들은 기록 가져오기');
     $('dialog.connect button.platform-option').click();
     const input = $<HTMLInputElement>('#connect-lb-user');
     input.value = 'test-listener';

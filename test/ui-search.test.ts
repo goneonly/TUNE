@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtistBrief, SongBrief } from '../src/api/types';
-import { asksServices, LOCAL_DELAY_MS, REMOTE_DELAY_MS, createSearch, SEARCH_TEXTS, type SearchOptions } from '../src/ui/search';
+import { asksServices, LOCAL_DELAY_MS, MORE_MS, REMOTE_DELAY_MS, REST_MS, SETTLE_MS, createSearch, SEARCH_TEXTS, type SearchOptions } from '../src/ui/search';
 import { abortError, artistId, fakeApi, flush, offline, songId, wait, type FakeApi } from './ui-stub';
 
 const song = (n: number, title = `노래 ${n}`, artist = '가수'): SongBrief => ({ id: songId(n), title, artist });
@@ -10,13 +10,15 @@ const artist = (n: number, name = `가수 ${n}`): ArtistBrief => ({ id: artistId
 let api: FakeApi;
 let picked: SongBrief[];
 let heard: SongBrief[];
+let likely: string[];
 let input: HTMLInputElement;
 
 function mount(noteFor: (id: string) => string = () => '', preview?: SearchOptions['preview']): void {
   document.body.innerHTML = '';
   picked = [];
   heard = [];
-  const el = createSearch({ api, noteFor, onPick: (s) => picked.push(s), onListen: (s) => heard.push(s), preview });
+  likely = [];
+  const el = createSearch({ api, noteFor, onPick: (s) => picked.push(s), onListen: (s) => heard.push(s), onLikely: (id) => likely.push(id), preview });
   document.body.append(el);
   input = el.querySelector('input')!;
   input.focus();
@@ -445,5 +447,134 @@ describe('the two buttons of a song row', () => {
     down(heardButtons()[0]!);
     heardButtons()[0]!.click();
     expect(heard).toEqual([song(2)]);
+  });
+});
+
+describe('a slow service', () => {
+  const more = () => document.querySelector<HTMLElement>('.search-more')!;
+  const status = () => document.querySelector('[role="status"]')!.textContent;
+  /** The stored songs answer at once, the services when the test says so. */
+  async function slow(local: SongBrief[]): Promise<void> {
+    api.hold.add('search');
+    type('no');
+    await wait(REMOTE_DELAY_MS);
+    api.of('search')[0]!.resolve({ songs: local, artists: [] });
+    await flush();
+  }
+  const answer = async (at: number, value: { songs: SongBrief[]; artists: ArtistBrief[] }) => {
+    api.of('search')[at]!.resolve(value);
+    await flush();
+  };
+
+  it('with rows there is only the small line, and it ends without an error', async () => {
+    await slow([song(1)]);
+    expect([empty().hidden, more().hidden, more().textContent]).toEqual([true, false, '더 찾는 중']);
+    await wait(MORE_MS);
+    expect([empty().hidden, more().hidden]).toEqual([true, true]);
+    expect(names()).toEqual(['노래 1']);
+    await answer(1, { songs: [song(2)], artists: [] });
+    expect(names()).toEqual(['노래 1', '노래 2']);
+    expect(more().hidden).toBe(true);
+  });
+
+  it('without rows the waiting text stays', async () => {
+    await slow([]);
+    await wait(MORE_MS + 1000);
+    expect([empty().hidden, empty().textContent, more().hidden]).toEqual([false, '찾고 있어요', true]);
+  });
+
+  it('late answers go below: the rows, the chosen one and the scroll stay', async () => {
+    await slow([song(1), song(2)]);
+    key('ArrowDown');
+    await wait(SETTLE_MS);
+    const scrolled = vi.fn();
+    rows().forEach((row) => { row.parentElement!.scrollIntoView = scrolled; });
+    await answer(1, { songs: [song(3), song(2)], artists: [] });
+    await answer(2, { songs: [], artists: [artist(1)] });
+    expect(names()).toEqual(['노래 1', '노래 2', '노래 3', '가수 1']);
+    expect(selected()).toEqual(['노래 2']);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it('a full list still takes a few late ones', async () => {
+    await slow(Array.from({ length: 8 }, (_, i) => song(i)));
+    await wait(SETTLE_MS);
+    await answer(1, { songs: Array.from({ length: 8 }, (_, i) => song(20 + i)), artists: [] });
+    expect(names()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 23].map((n) => `노래 ${n}`));
+  });
+
+  it('a screen reader hears the count when the rows are fixed and at the end, nothing between', async () => {
+    await slow([song(1)]);
+    expect(status()).toBe('찾고 있어요');
+    await wait(SETTLE_MS);
+    expect(status()).toBe('검색 결과 노래 1곡');
+    await answer(1, { songs: [song(1), song(2)], artists: [] });
+    await wait(MORE_MS);
+    expect(status()).toBe('검색 결과 노래 1곡');
+    await answer(2, { songs: [], artists: [] });
+    expect(status()).toBe('검색 결과 노래 2곡');
+  });
+
+  it('a new text starts over', async () => {
+    await slow([song(1)]);
+    await wait(MORE_MS);
+    type('non');
+    await wait(REMOTE_DELAY_MS);
+    api.of('search')[3]!.resolve({ songs: [song(5)], artists: [] });
+    await flush();
+    expect(names()).toEqual(['노래 5']);
+    expect(more().hidden).toBe(false);
+  });
+});
+
+describe('the song that is probably picked', () => {
+  const answer = (songs: SongBrief[], artists: ArtistBrief[] = []) => ({ songs, artists });
+  const over = (el: Element, pointerType = 'mouse') => el.dispatchEvent(Object.assign(new Event('pointerover', { bubbles: true }), { pointerType }));
+
+  it('is the first song once the services have named theirs, told once per search', async () => {
+    api.hold.add('search');
+    type('supernova');
+    await wait(500);
+    const open = (mode: string) => api.open('search').find((c) => c.args[1] === mode)!;
+    open('local').resolve(answer([song(1)]));
+    await flush();
+    expect(likely).toEqual([]);
+    open('songs').resolve(answer([song(2), song(1)]));
+    await flush();
+    open('artists').resolve(answer([]));
+    await flush();
+    expect(likely).toEqual([songId(2)]);
+  });
+
+  it('is nothing while an artist stands first', async () => {
+    api.handlers.search = () => answer([song(1)], [artist(1)]);
+    type('supernova');
+    await wait(500);
+    expect(rows()[0]!.textContent).toContain('가수 1');
+    expect(likely).toEqual([]);
+  });
+
+  it('is the one that the mouse or the arrow keys rest on, or that is pressed; not one they only pass', async () => {
+    api.handlers.search = () => answer([song(1), song(2), song(3)]);
+    type('supernova');
+    await wait(500);
+    likely = [];
+    over(rows()[1]!);
+    await wait(REST_MS - 1);
+    over(rows()[2]!);
+    await wait(REST_MS);
+    expect(likely).toEqual([songId(3)]);
+    over(rows()[0]!, 'touch');
+    await wait(REST_MS);
+    expect(likely).toHaveLength(1);
+    key('ArrowDown');
+    await wait(REST_MS);
+    expect(likely).toEqual([songId(3), songId(2)]);
+    rows()[0]!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(likely.at(-1)).toBe(songId(1));
+    over(rows()[1]!);
+    key('Escape');
+    await wait(1000);
+    expect(likely).toHaveLength(3);
   });
 });

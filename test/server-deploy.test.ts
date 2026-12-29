@@ -7,9 +7,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createLimiter, EVERYBODY, readSite, SMALL_CACHE, visitorOf, VISITOR_LIMITS } from '../server/deploy.ts';
+import { ALONE_MS, createCompany, createLimiter, EVERYBODY, readSite, SMALL_CACHE, visitorOf, VISITOR_LIMITS } from '../server/deploy.ts';
 import { cacheLimits, MAX_WAITING } from '../server/config.ts';
 import { createPoolService } from '../server/pool.ts';
+import type { PoolService } from '../server/pool.ts';
 import { createApi, createStatic, hostAllowed, kindOf } from '../server/routes.ts';
 import { createSearch } from '../server/search.ts';
 import { createUpstream } from '../server/upstream.ts';
@@ -84,8 +85,8 @@ describe('counting requests', () => {
   it('counts every address as what it costs', () => {
     expect(['local', null].map((mode) => kindOf('/api/search', mode))).toEqual(['look', 'look']);
     expect(['songs', 'artists'].map((mode) => kindOf('/api/search', mode))).toEqual(['ask', 'ask']);
-    expect(['/api/pool', '/api/cover/x', '/api/connect/listenbrainz/recap', '/api/connect/listenbrainz/import', '/api/artists/x/songs', '/api/warm'].map((path) => kindOf(path, null)))
-      .toEqual(['pool', 'cover', 'recap', 'connect', 'ask', 'ask']);
+    expect(['/api/likely', '/api/pool', '/api/cover/x', '/api/connect/listenbrainz/recap', '/api/connect/listenbrainz/import', '/api/artists/x/songs', '/api/warm'].map((path) => kindOf(path, null)))
+      .toEqual(['likely', 'pool', 'cover', 'recap', 'connect', 'ask', 'ask']);
   });
 });
 
@@ -93,7 +94,7 @@ describe('the line to an outside service', () => {
   it('turns requests away at once when it is full; a request that is already waiting can be joined', async () => {
     const clock = createClock();
     const net = createFakeFetch(clock, () => jsonReply({ ok: true }));
-    const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep, maxWaiting: { user: 2, background: 1 } });
+    const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep, maxWaiting: { user: 2, likely: 1, background: 1, ahead: 1 } });
     const ask = (n: number, priority: 'user' | 'background' = 'user') => upstream.request(`https://a.example/${n}`, { priority }).then(() => 'ok', (error) => error.kind as string);
     const first = ask(0);
     await clock.settle();
@@ -109,6 +110,9 @@ describe('an open server', () => {
   const t = setup({ genreSeeds: {}, auto: true });
   const site = readSite({ PUBLIC_HOST: 'tune.example', PREVIEWS: 'off' }, false);
   let server: http.Server;
+  let pool: PoolService;
+  const expected: string[] = [];
+  let now = 0;
   const call = (path: string, headers: Record<string, string> = {}, method = 'GET', body?: string) =>
     new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }>((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, path, method, headers: { Host: 'tune.example', ...headers } }, (res) => {
@@ -123,8 +127,9 @@ describe('an open server', () => {
     mkdirSync(join(folder, 'assets'));
     writeFileSync(join(folder, 'index.html'), '<!doctype html><html lang="ko">app</html>');
     writeFileSync(join(folder, 'assets', 'index-abc.js'), 'x');
+    pool = { ...createPoolService(t.catalog), expect: async (id) => { expected.push(id); }, expectNothing: () => { expected.push('nothing'); } };
     const api = createApi({
-      catalog: t.catalog, search: createSearch(t.catalog), pool: createPoolService(t.catalog), site, limiter: createLimiter(() => 0),
+      catalog: t.catalog, search: createSearch(t.catalog), pool, site, limiter: createLimiter(() => 0), company: createCompany(() => now),
       cache: { report: () => ({}) } as never, connect: { importListens: async () => ({ listens: [] }) } as never,
     });
     const files = createStatic(folder, site);
@@ -158,6 +163,23 @@ describe('an open server', () => {
     const json = { 'Content-Type': 'application/json' };
     expect((await call('/api/connect/listenbrainz/import', json, 'POST', '{"user":"tester"}')).status).toBe(200);
     expect((await call('/api/cache-stats')).status).toBe(403);
+  });
+
+  it('prepares a song for a visitor only while nobody else asks for anything', async () => {
+    const song = '00000000-0000-4000-8000-000000000001';
+    const from = (address: string) => ({ 'Content-Type': 'application/json', 'X-Real-IP': address });
+    const likely = (address: string) => call('/api/likely', from(address), 'POST', JSON.stringify({ song }));
+    const search = (address: string) => call('/api/search?q=supernova&mode=songs', from(address));
+    now += ALONE_MS;
+    await search('203.0.113.1');
+    expected.length = 0;
+    expect((await likely('203.0.113.1')).status).toBe(202);
+    expect(expected).toEqual([song]);
+    await search('203.0.113.2'); // somebody else: what is prepared for the first ends, and nothing new is begun
+    expect(expected).toEqual([song, 'nothing']);
+    expect((await likely('203.0.113.1')).status).toBe(202);
+    expect((await likely('203.0.113.2')).status).toBe(202);
+    expect(expected).toEqual([song, 'nothing']);
   });
 
   it('refuses one visitor who asks too much, not the others', async () => {

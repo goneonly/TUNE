@@ -56,9 +56,9 @@ export interface Spot extends Point, Size {
 
 /**
  * Offsets of the labels from their nodes. A song goes without its name where that could only stand closer to another song
- * (the panel lists the recommendations too), and names of minor songs must cover nothing.
+ * (the panel lists the recommendations too), and names of minor songs must cover nothing. `blocked`: where something else covers the graph.
  */
-export function arrangeLabels(spots: readonly Spot[], view: Size): Map<string, Point> {
+export function arrangeLabels(spots: readonly Spot[], view: Size, blocked: readonly (Point & Size)[] = []): Map<string, Point> {
   const offsets = new Map<string, Point>();
   const places = new Map<string, Point>(spots.map((s) => [s.node.id, s]));
   const sizes = new Map<string, Size>(spots.map((s) => [s.node.id, s]));
@@ -69,7 +69,7 @@ export function arrangeLabels(spots: readonly Spot[], view: Size): Map<string, P
 
   const place = (turn: readonly Spot[], major: boolean): void => {
     const found = placeLabels(
-      turn.map((s) => ({ id: s.node.id, width: s.label!.width, height: s.label!.height })), places, (id) => sizes.get(id)!, view, links);
+      turn.map((s) => ({ id: s.node.id, width: s.label!.width, height: s.label!.height })), places, (id) => sizes.get(id)!, view, links, blocked);
     for (const spot of turn) {
       const at = found.get(spot.node.id);
       if (!at) continue;

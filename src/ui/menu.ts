@@ -142,7 +142,11 @@ export function createDeleteDialog(onDelete: () => void) {
 }
 
 /** What 기록 지우기 would take away right now. */
-export interface Clearable { heard: boolean; imported: boolean; adjusted: boolean }
+export interface Clearable {
+  heard: boolean; imported: boolean; adjusted: boolean;
+  /** The imported listens are from a file: nothing stays connected without them. */
+  file?: boolean;
+}
 
 /** Asks before the listens and the adjustments are cleared. A press beside the window is a 취소 too. */
 export function createClearDialog(returnTo: () => HTMLElement, onClear: () => void) {
@@ -159,9 +163,9 @@ export function createClearDialog(returnTo: () => HTMLElement, onClear: () => vo
   el.addEventListener('click', (e) => { if (outside && isOutside(e)) close(); });
   return {
     el, close,
-    open({ heard, imported, adjusted }: Clearable): void {
-      const parts = [heard && '들은 기록', imported && '연동해서 가져온 기록', adjusted && '순위 조정과 뺀 곡'].filter(Boolean);
-      open(`지워지는 것: ${parts.join(', ')}. 이름, 취향, ${imported ? '플랫폼 연결, ' : ''}계산 조절 값은 그대로 남아요. 지운 뒤 5초 동안 되돌릴 수 있어요.`);
+    open({ heard, imported, adjusted, file }: Clearable): void {
+      const parts = [heard && '들은 기록', imported && (file ? '파일에서 가져온 기록' : '연동해서 가져온 기록'), adjusted && '순위 조정과 뺀 곡'].filter(Boolean);
+      open(`지워지는 것: ${parts.join(', ')}. 이름, 취향, ${imported && !file ? '플랫폼 연결, ' : ''}계산 조절 값은 그대로 남아요. 지운 뒤 5초 동안 되돌릴 수 있어요.`);
     },
   };
 }

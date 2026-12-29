@@ -76,11 +76,18 @@ export interface Api {
   similarArtists?(id: string, signal: AbortSignal): Promise<ArtistsResponse>;
   /** Ask the server to fetch the songs of chosen artists ahead of time. A failure is ignored. */
   warm(artists: string[]): void;
+  /**
+   * POST /api/likely { song }: this song is on the screen and will probably be pressed next; the server gets ready for it. Only the id travels,
+   * 202 without a body, a failure is ignored. Optional so that fakes without it still fit.
+   */
+  likely?(song: string): void;
   pool(request: PoolRequest, signal: AbortSignal): Promise<PoolResponse>;
   /** GET /api/preview/<songId>. Optional so that fakes without it still fit; the screen then shows no play buttons. */
   preview?(id: string, signal: AbortSignal): Promise<PreviewResponse>;
   /** POST /api/connect/<platform>/import. Optional so that fakes without it still fit; the screen then shows ListenBrainz as 준비 중. */
   importListens?(request: ImportRequest, signal: AbortSignal): Promise<ImportResponse>;
+  /** POST /api/connect/file/match. Optional so that fakes without it still fit; the screen then offers no history files. */
+  matchTracks?(request: MatchRequest, signal: AbortSignal): Promise<MatchResponse>;
   /** POST /api/connect/<platform>/recap. Optional so that fakes without it still fit; the recap then counts the listens of this app. */
   platformRecap?(request: RecapRequest, signal: AbortSignal): Promise<RecapAnswer>;
 }
@@ -112,6 +119,24 @@ export interface ImportResponse {
   missed: number;
   /** Listens read from the platform (at most 300). */
   scanned: number;
+  /** A lookup failed or ran out of time: some tracks were not checked. */
+  degraded: boolean;
+}
+
+/**
+ * POST /api/connect/file/match (docs/impl/v3/a-history-file.md): the songs of a history file that the browser read.
+ * Only these names travel, never when or how often a song was played; nothing about them is stored or logged.
+ */
+export const MAX_FILE_TRACKS = 300;
+/** Longest title and artist, in UTF-16 units. */
+export const MAX_TRACK_NAME = 200;
+export interface NamedTrack { title: string; artist: string; mbid?: string }
+export interface MatchRequest { tracks: NamedTrack[] }
+export interface MatchResponse {
+  /** One per track of the request, in its order; null for a track that matched no song. */
+  ids: (string | null)[];
+  /** One per song in `ids`, for their names. */
+  songs: SongBrief[];
   /** A lookup failed or ran out of time: some tracks were not checked. */
   degraded: boolean;
 }

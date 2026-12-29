@@ -1,7 +1,7 @@
 // @vitest-environment node
 import './server-setup.ts';
 import { describe, expect, it } from 'vitest';
-import { DECAY, NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE } from '../server/config.ts';
+import { AHEAD_REQUESTS, DECAY, NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE } from '../server/config.ts';
 import { createPoolService, NoSongsError } from '../server/pool.ts';
 import type { PoolObserver } from '../server/pool.ts';
 import type { PoolRequest, PoolResponse } from '../src/api/types.ts';
@@ -314,10 +314,12 @@ describe('pool: the background', () => {
     const history = Array.from({ length: 12 }, (_, i) => sid(i + 1));
     for (let n = 1; n <= 12; n++) t.world.similar.set(sid(n), [{ id: sid(30 + n), score: 10 }]);
     await run(t, request(history));
+    const before = t.callsTo('similar-recordings').length;
     await t.clock.advance(60_000);
     const asked = t.callsTo('similar-recordings').map((c) => ((c.body as { recording_mbids: string[] }[])[0]!).recording_mbids[0]);
     expect(new Set(asked).size).toBe(asked.length);
-    expect(asked.length).toBeLessThanOrEqual(6 + 16);
+    expect(before).toBeLessThanOrEqual(6 + 4); // starting songs and candidates
+    expect(asked.length).toBeLessThanOrEqual(before + 16 + AHEAD_REQUESTS); // and the work ahead (server-small-pool.test.ts)
     for (const id of history) expect(asked).toContain(id); // all 12 starting songs got their lists, 6 now and 6 afterwards
   });
 });

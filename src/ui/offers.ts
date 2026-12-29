@@ -28,6 +28,8 @@ export function createOffers({ show, hide, label, onNext, waiting }: OffersOptio
   /** null: nothing shows; 'message': a message that is no offer. */
   let shown: Offer | 'message' | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** A message that asks for something: it comes back when the offers that took its place are over. */
+  let lasting: (() => void) | null = null;
 
   /** Keeps the offers alive that wait for new recommendations, and starts their five seconds when these have come. */
   function follow(now: number): void {
@@ -47,6 +49,7 @@ export function createOffers({ show, hide, label, onNext, waiting }: OffersOptio
     follow(now);
     offers = offers.filter((offer) => offer.until > now);
     const next = offers.filter((offer) => offer.valid()).at(-1) ?? null;
+    if (next === null && lasting) return lasting();
     if (next === shown && next === null) return;
     clearTimeout(timer);
     if (next) timer = setTimeout(refresh, Math.max(1, next.until - now));
@@ -76,19 +79,28 @@ export function createOffers({ show, hide, label, onNext, waiting }: OffersOptio
       refresh();
     },
     /** A message that is no offer; it stays until it is closed or a new offer comes. */
-    message(text: string, action: string, onAction: (() => void) | null): void {
+    message(text: string, action: string, onAction: (() => void) | null, lasts = false): void {
       clearTimeout(timer);
+      lasting = lasts ? () => this.message(text, action, onAction, true) : null;
       shown = 'message';
       show(text, onAction, action, false);
     },
     /** The message is closed: an offer that still lasts shows again. */
     closed(): void {
+      lasting = null;
       hide();
       shown = null;
       refresh();
     },
+    /** What a lasting message asked for is settled. */
+    settled(): void {
+      if (!lasting) return;
+      if (shown === 'message') this.closed();
+      else lasting = null;
+    },
     clear(): void {
       offers = [];
+      lasting = null;
       clearTimeout(timer);
       shown = null;
       hide();

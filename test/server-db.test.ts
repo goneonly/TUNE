@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { genresFromTags, importBootstrap, openDb, searchWords } from '../server/db.ts';
 import type { Bootstrap, SongInfo } from '../server/db.ts';
 import { SCHEMA_VERSION } from '../server/config.ts';
+import type { GenreId } from '../src/core/index.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 const info = (n: number, extra: Partial<SongInfo> = {}): SongInfo => ({
@@ -169,11 +170,60 @@ describe('db: bootstrap', () => {
 
   it('fills an empty store once, with the collection time as the time of the lists', () => {
     const db = openDb();
-    expect(importBootstrap(db, data)).toBe(true);
+    expect(importBootstrap(db, data)).toBe(1);
     expect(db.getListState(id(1))).toEqual({ fetchedAt: Date.parse(data.collectedAt), size: 1 });
     expect(db.getSong(id(1))).toMatchObject({ region: 'KR', listens: null, album: 'Album A' });
     expect(JSON.parse(db.getArtists([id(11)]).get(id(11))!.genres!)).toEqual(['kpop']);
-    expect(importBootstrap(db, data)).toBe(false);
+    expect(importBootstrap(db, data)).toBe(0);
+  });
+
+  it('brings only what is new to a store that is in use, and keeps all that it has learned', () => {
+    const db = openDb();
+    importBootstrap(db, data);
+    db.saveSongInfo(info(1, { title: 'A (new name)', tags: { recording: [{ tag: 'pop', count: 9 }], artist: [] }, artists: [{ id: id(11), name: 'X', genres: ['pop'] }] }), 5);
+    db.setListens([[id(1), 77]], 6);
+    db.saveList(id(1), [{ id: id(3), score: 4, title: 'C', artist: 'Z' }], 7);
+    db.saveSongInfo(info(9), 8);
+    db.flushTouches(9);
+    const song = (n: number, artist: number, tag: string): Bootstrap['songs'][number] => ({
+      id: id(n), title: `S${n}`, artist: `N${artist}`, artists: [{ id: id(artist), name: `N${artist}` }], region: 'OTHER', releaseDate: '1970', album: 'B',
+      tags: { recording: [], artist: [{ tag, count: 2 }] },
+    });
+    const before = db.sqlite.prepare('SELECT * FROM songs WHERE id IN (?, ?) ORDER BY id').all(id(1), id(9));
+    // 2 is new, 3 was only known by name, 4 is by an artist whose genres the store already has.
+    const next: Bootstrap = {
+      ...data, songs: [...data.songs, song(2, 12, 'blues'), song(3, 13, 'j-pop'), song(4, 11, 'blues')],
+      lists: { ...data.lists, [id(2)]: [[id(3), 8]] },
+    };
+    expect(importBootstrap(db, next)).toBe(3);
+    expect(db.sqlite.prepare('SELECT * FROM songs WHERE id IN (?, ?) ORDER BY id').all(id(1), id(9))).toEqual(before);
+    expect(db.getList(id(1))).toEqual([{ id: id(3), score: 4 }]);
+    expect(db.getList(id(2))).toEqual([{ id: id(3), score: 8 }]);
+    expect(db.getSong(id(3))).toMatchObject({ title: 'S3', album: 'B' });
+    const genres = (n: number) => JSON.parse(db.getArtists([id(n)]).get(id(n))!.genres!) as string[];
+    expect([genres(11), genres(12), genres(13)]).toEqual([['pop'], ['blues'], ['jpop']]);
+    expect(importBootstrap(db, next)).toBe(0);
+  });
+
+  it('gives artists stored before a genre was added that genre, once, and leaves the others alone', () => {
+    const db = openDb();
+    const by = (n: number, artist: number, tag: string, genres: GenreId[]) => db.saveSongInfo(
+      info(n, { artists: [{ id: id(artist), name: 'X', genres }], tags: { recording: [], artist: [{ tag, count: 3 }] } }), 1);
+    by(1, 21, 'blues', []);
+    by(2, 22, 'j-pop', []);
+    // Its genres came from somewhere else than its tags: not touched.
+    by(3, 23, 'jazz', ['pop']);
+    // The tag is another artist's.
+    db.saveSongInfo(info(4, {
+      artists: [{ id: id(24), name: 'Y', genres: ['rock'] }, { id: id(25), name: 'Z', genres: [] }],
+      tags: { recording: [], artist: [{ tag: 'blues', count: 3, artist_mbid: id(25) }] },
+    }), 1);
+    importBootstrap(db, { ...data, songs: [], lists: {} });
+    const genres = (n: number) => JSON.parse(db.getArtists([id(n)]).get(id(n))!.genres!) as string[];
+    expect([21, 22, 23, 24, 25].map(genres)).toEqual([['blues'], ['jpop'], ['pop'], ['rock'], ['blues']]);
+    db.upsertArtist(id(21), 'X', ['jazz']);
+    importBootstrap(db, { ...data, songs: [], lists: {} });
+    expect(genres(21)).toEqual(['jazz']);
   });
 });
 

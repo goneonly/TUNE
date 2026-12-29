@@ -1,8 +1,18 @@
 // Every request to an outside service goes through here (design doc 5.1): one queue per host, a gap between
 // starts, user requests before background ones, identical requests shared, retries, and block detection.
-import { BLOCK_PAUSE_MS, TIMEOUT_MS, TRIES, TRIES_BACKGROUND, gapOf, userAgent } from './config.ts';
+import {
+  AFTER_LIKELY_MS, AHEAD_IDLE_MS, BLOCK_PAUSE_MS, TIMEOUT_MS, TRIES, TRIES_AHEAD, TRIES_BACKGROUND, TRIES_LIKELY, gapOf, userAgent,
+} from './config.ts';
 
-export type Priority = 'user' | 'background';
+/**
+ * ahead: work for what somebody may ask next (pool.ts). It goes only when nothing else waits for the host and nobody has asked it for a
+ * while (AHEAD_IDLE_MS). Cancelled, it leaves the line; one that is on its way already is finished, because its place in the line is spent.
+ * likely: the same for the one song that somebody is probably about to press (a search result): right after what users wait for.
+ */
+export type Priority = 'user' | 'likely' | 'background' | 'ahead';
+/** Work that nobody waits for yet. */
+export type Early = 'likely' | 'ahead';
+export const isEarly = (priority: Priority): priority is Early => priority === 'likely' || priority === 'ahead';
 export type UpstreamErrorKind = 'busy' | 'blocked' | 'timeout' | 'network' | 'bad-response' | 'aborted';
 
 export class UpstreamError extends Error {
@@ -32,12 +42,19 @@ export interface UpstreamOptions {
   maxWaiting?: Readonly<Record<Priority, number>>;
 }
 
+export interface RequestOptions {
+  /** With a key it may be a function: called once, when the request leaves, so that a waiting request can still grow (sources.ts). */
+  body?: unknown; priority: Priority; signal?: AbortSignal; area?: string;
+  /** Requests with the same key are the same request. The address and the body when left out. */
+  key?: string;
+}
+
 export interface Upstream {
   /**
    * An answer without content (204) is null. `area` names a group of addresses that a host blocks apart from its others
    * (the statistics of ListenBrainz): when one of them answers with a block page, only that group rests.
    */
-  request(url: string, options: { body?: unknown; priority: Priority; signal?: AbortSignal; area?: string }): Promise<unknown>;
+  request(url: string, options: RequestOptions): Promise<unknown>;
   close(): void;
 }
 
@@ -63,6 +80,8 @@ interface Entry {
   url: string;
   host: string;
   body: string | undefined;
+  /** Gives the body when the request leaves. */
+  late: (() => unknown) | undefined;
   area: string;
   priority: Priority;
   seq: number;
@@ -80,10 +99,17 @@ interface HostState {
   restUntil: number;
   /** Blocked as a bot: fail at once until then. By area; '' is the host itself. */
   blockedUntil: Map<string, number>;
+  /** When a user last asked this host for something, or got it. */
+  userAt: number;
+  /** The same for likely work: its next question follows from the answer, and nothing else should take the place in the line meanwhile. */
+  likelyAt: number;
   queue: Entry[];
   pumping: boolean;
   wake: AbortController | undefined;
 }
+
+export const RANK: Readonly<Record<Priority, number>> = { user: 0, likely: 1, background: 2, ahead: 3 };
+const MOST_TRIES: Readonly<Record<Priority, number>> = { user: TRIES, likely: TRIES_LIKELY, background: TRIES_BACKGROUND, ahead: TRIES_AHEAD };
 
 type Outcome =
   | { kind: 'done'; value: unknown }
@@ -105,7 +131,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
   const hostOf = (host: string): HostState => {
     let state = hosts.get(host);
     if (!state) {
-      state = { nextStart: 0, restUntil: 0, blockedUntil: new Map(), queue: [], pumping: false, wake: undefined };
+      state = { nextStart: 0, restUntil: 0, blockedUntil: new Map(), userAt: -Infinity, likelyAt: -Infinity, queue: [], pumping: false, wake: undefined };
       hosts.set(host, state);
     }
     return state;
@@ -133,7 +159,12 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
         if (state.queue.length === 0 || closed) break;
         const t = now();
         const slot = Math.max(state.nextStart, state.restUntil);
-        const readyAt = Math.min(...state.queue.map((entry) => entry.notBefore));
+        // Work ahead waits as long as there is anything else, even a request that rests before its next try.
+        const others = state.queue.filter((entry) => entry.priority !== 'ahead');
+        const line = others.length > 0 ? others : state.queue;
+        const readyFrom = (entry: Entry) => (entry.priority === 'ahead' ? Math.max(entry.notBefore, Math.max(state.userAt, state.likelyAt) + AHEAD_IDLE_MS)
+          : entry.priority === 'background' ? Math.max(entry.notBefore, state.likelyAt + AFTER_LIKELY_MS) : entry.notBefore);
+        const readyAt = Math.min(...line.map(readyFrom));
         const wakeAt = Math.max(slot, readyAt);
         if (wakeAt > t) {
           state.wake = new AbortController();
@@ -141,8 +172,8 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
           state.wake = undefined;
           continue; // something may have arrived, left or changed while we slept
         }
-        const ready = state.queue.filter((entry) => entry.notBefore <= t);
-        ready.sort((a, b) => Number(b.priority === 'user') - Number(a.priority === 'user') || a.seq - b.seq);
+        const ready = line.filter((entry) => readyFrom(entry) <= t);
+        ready.sort((a, b) => RANK[a.priority] - RANK[b.priority] || a.seq - b.seq);
         const entry = ready[0]!;
         state.queue.splice(state.queue.indexOf(entry), 1);
         state.nextStart = t + gapOf(entry.host);
@@ -162,6 +193,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
   async function attempt(entry: Entry, state: HostState) {
     entry.inFlight = true;
     entry.attempts++;
+    if (entry.late) { entry.body = JSON.stringify(entry.late()); entry.late = undefined; }
     const controller = new AbortController();
     entry.controller = controller;
     const stopTimer = new AbortController();
@@ -196,6 +228,8 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
       entry.controller = undefined;
       entry.inFlight = false;
     }
+    if (entry.priority === 'user') state.userAt = now();
+    if (entry.priority === 'likely') state.likelyAt = now();
     log(`${entry.host} ${status || (timedOut ? 'timeout' : 'error')} ${now() - started}ms`);
 
     if (entry.waiters.size === 0) return; // everybody left while it was on its way
@@ -208,8 +242,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
       } else settle(entry, { error: outcome.error });
       return;
     }
-    const maxTries = entry.priority === 'user' ? TRIES : TRIES_BACKGROUND;
-    if (entry.attempts >= maxTries) { settle(entry, { error: outcome.error }); return; }
+    if (entry.attempts >= MOST_TRIES[entry.priority]) { settle(entry, { error: outcome.error }); return; }
     const pause = outcome.retryAfterMs > 0
       ? Math.min(outcome.retryAfterMs, MAX_RETRY_AFTER_MS)
       : gapOf(entry.host) + entry.attempts * 1000;
@@ -252,24 +285,27 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     return { kind: 'fail', error: refused };
   }
 
-  function request(url: string, { body, priority, signal, area = '' }: { body?: unknown; priority: Priority; signal?: AbortSignal; area?: string }) {
+  function request(url: string, { body, priority, signal, area = '', key: given }: RequestOptions) {
     if (closed || signal?.aborted) return Promise.reject(new UpstreamError('aborted', 'aborted'));
     const { host } = new URL(url);
     const state = hostOf(host);
     if (now() < (state.blockedUntil.get(area) ?? 0)) return Promise.reject(new UpstreamError('blocked', 'blocked: resting'));
 
-    const text = body === undefined ? undefined : JSON.stringify(body);
-    const key = `${text === undefined ? 'GET' : 'POST'} ${url} ${text ?? ''}`;
+    if (priority === 'user') state.userAt = now();
+    if (priority === 'likely') state.likelyAt = now();
+    const late = typeof body === 'function' ? body as () => unknown : undefined;
+    const text = body === undefined || late ? undefined : JSON.stringify(body);
+    const key = given ?? `${text === undefined ? 'GET' : 'POST'} ${url} ${text ?? ''}`;
     let entry = shared.get(key);
     if (entry) {
-      if (priority === 'user') entry.priority = 'user';
+      if (RANK[priority] < RANK[entry.priority]) entry.priority = priority;
     } else {
       const most = options.maxWaiting?.[priority] ?? Infinity;
       if (state.queue.filter((waiting) => waiting.priority === priority).length >= most) {
         return Promise.reject(new UpstreamError('busy', 'busy: too many are waiting'));
       }
       entry = {
-        key, url, host, body: text, area, priority, seq: seq++, attempts: 0, notBefore: 0,
+        key, url, host, body: text, late, area, priority, seq: seq++, attempts: 0, notBefore: 0,
         waiters: new Set(), controller: undefined, inFlight: false,
       };
       shared.set(key, entry);
@@ -279,6 +315,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     return new Promise<unknown>((resolve, reject) => {
       const waiter: Waiter = { resolve, reject, signal, onAbort: undefined };
       waiter.onAbort = () => {
+        if (isEarly(priority) && joined.inFlight) return;
         if (!joined.waiters.delete(waiter)) return;
         reject(new UpstreamError('aborted', 'aborted'));
         if (joined.waiters.size > 0) return;

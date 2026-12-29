@@ -16,6 +16,8 @@ import { createPoolService } from './pool.ts';
 import { createPreviewService } from './preview.ts';
 import { createApi, createStatic } from './routes.ts';
 import { createSearch } from './search.ts';
+import { artistNamesOf } from './same-artist.ts';
+import { smallSeedsOf } from './small-seeds.ts';
 import { createUpstream } from './upstream.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -31,12 +33,13 @@ if (!dev && !existsSync(`${root}dist/index.html`)) {
 
 const bootstrap = JSON.parse(readFileSync(new URL('./data/bootstrap.json', import.meta.url), 'utf8')) as Bootstrap;
 const db = openDb(`${dataDir}/catalog.db`);
-if (importBootstrap(db, bootstrap)) console.log(`처음 실행이라 기본 노래 ${bootstrap.songs.length}곡을 넣었어요.`);
+const added = importBootstrap(db, bootstrap);
+if (added > 0) console.log(`기본 노래 ${added}곡을 넣었어요.`);
 
 const limits = cacheLimits(site.open ? { ...SMALL_CACHE, ...process.env } : process.env);
 const stats = createStats();
 const upstream = createUpstream({ log: (line) => console.log(line), ...(site.open ? { maxWaiting: MAX_WAITING } : {}) });
-const catalog = createCatalog({ db, upstream, genreSeeds: bootstrap.genreSeeds, stats });
+const catalog = createCatalog({ db, upstream, genreSeeds: bootstrap.genreSeeds, smallSeeds: smallSeedsOf(bootstrap), artistNames: artistNamesOf(bootstrap.songs), stats });
 const covers = createCoverService({ db, dir: `${dataDir}/covers`, log: (line) => console.log(line), capBytes: limits.coverBytes, stats });
 // The shipped songs and the songs that stand for a genre are never removed from the cache.
 const cache = createCacheKeeper({

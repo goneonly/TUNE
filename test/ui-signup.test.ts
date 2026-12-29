@@ -529,6 +529,17 @@ describe('other tabs', () => {
 describe('while the graph is being made', () => {
   const hint = () => $('.waiting-hint').textContent;
 
+  it('speaks of the genres when no artist was chosen', async () => {
+    const api = fakeApi();
+    api.hold.add('pool');
+    await start(true, api);
+    type('#signup-name', '테스트');
+    await next();
+    press(bubble('jazz'));
+    for (let i = 0; i < 3; i++) await next();
+    expect(hint()).toBe('고른 장르의 노래를 찾고 있어요');
+  });
+
   it('shows a short sentence that changes every few seconds, ends on a calm one, and stops with the screen', async () => {
     vi.useFakeTimers();
     const api = fakeApi();

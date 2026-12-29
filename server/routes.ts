@@ -2,15 +2,15 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY } from '../src/core/index.ts';
+import { cleanSmall, ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY } from '../src/core/index.ts';
 import type { EraId, GenreId, Strength, Taste } from '../src/core/index.ts';
-import { ID_PATTERN, RECAP_PERIODS, USER_PATTERN } from '../src/api/types.ts';
-import type { ApiErrorBody, PoolRequest, RecapPeriod, SearchMode } from '../src/api/types.ts';
+import { ID_PATTERN, MAX_FILE_TRACKS, MAX_TRACK_NAME, RECAP_PERIODS, USER_PATTERN } from '../src/api/types.ts';
+import type { ApiErrorBody, NamedTrack, PoolRequest, RecapPeriod, SearchMode } from '../src/api/types.ts';
 import type { CacheKeeper } from './cache.ts';
 import type { Catalog } from './catalog.ts';
 import { MAX_BODY_BYTES, MAX_QUERY_LENGTH, POOL_DEADLINE_MS } from './config.ts';
-import { createLimiter, HOME, SITE_HEADERS, visitorOf } from './deploy.ts';
-import type { Kind, Limiter, Site } from './deploy.ts';
+import { createCompany, createLimiter, HOME, SITE_HEADERS, visitorOf } from './deploy.ts';
+import type { Company, Kind, Limiter, Site } from './deploy.ts';
 import { NoSongsError } from './pool.ts';
 import type { PoolService } from './pool.ts';
 import { COVER_SIZES } from './covers.ts';
@@ -50,6 +50,7 @@ export function kindOf(path: string, mode: string | null): Kind | undefined {
   if (path === '/api/search') return mode === 'songs' || mode === 'artists' ? 'ask' : 'look';
   if (path === '/api/artists') return 'look';
   if (path === '/api/pool') return 'pool';
+  if (path === '/api/likely') return 'likely';
   if (path.startsWith('/api/cover/')) return 'cover';
   if (path.startsWith('/api/connect/')) return path.endsWith('/recap') ? 'recap' : 'connect';
   return 'ask';
@@ -69,8 +70,9 @@ function onlyKeys(value: Record<string, unknown>, allowed: string[], what: strin
 
 export function parseTaste(value: unknown): Taste {
   if (!isRecord(value)) throw bad('bad_taste', '취향 형식이 올바르지 않아요.');
-  onlyKeys(value, ['genres', 'artists', 'eras'], '취향');
+  onlyKeys(value, ['genres', 'artists', 'eras', 'small'], '취향');
   const { genres, artists, eras } = value;
+  if (value.small !== undefined && !Array.isArray(value.small)) throw bad('bad_taste', '취향 형식이 올바르지 않아요.');
   if (!isRecord(genres) || !isRecord(artists) || !Array.isArray(eras)) throw bad('bad_taste', '취향 형식이 올바르지 않아요.');
   const parsedGenres: Taste['genres'] = {};
   for (const [id, strength] of Object.entries(genres)) {
@@ -92,7 +94,8 @@ export function parseTaste(value: unknown): Taste {
     if (typeof era !== 'string' || !ERA_IDS.has(era)) throw bad('bad_era', '알 수 없는 시대예요.');
     if (!parsedEras.includes(era as EraId)) parsedEras.push(era as EraId);
   }
-  return { genres: parsedGenres, artists: parsedArtists, eras: parsedEras };
+  const small = cleanSmall(value.small, (big) => parsedGenres[big] !== undefined);
+  return { genres: parsedGenres, artists: parsedArtists, eras: parsedEras, ...(small.length > 0 ? { small } : {}) };
 }
 
 export function parsePoolRequest(body: unknown): PoolRequest {
@@ -112,6 +115,25 @@ export function parsePoolRequest(body: unknown): PoolRequest {
   return { taste, history: history as string[], ...(unique.length > 0 ? { removed: unique } : {}), ...chosen };
 }
 
+/** A match request may be larger than the others: MAX_FILE_TRACKS names of three bytes a character. */
+const MAX_MATCH_BYTES = 400 * 1024;
+
+export function parseTracks(body: unknown): NamedTrack[] {
+  if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
+  onlyKeys(body, ['tracks'], '요청');
+  const { tracks } = body;
+  if (!Array.isArray(tracks) || tracks.length < 1 || tracks.length > MAX_FILE_TRACKS) throw bad('bad_tracks', `노래는 1곡에서 ${MAX_FILE_TRACKS}곡까지 보낼 수 있어요.`);
+  const isName = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_TRACK_NAME;
+  return (tracks as unknown[]).map((track) => {
+    if (!isRecord(track)) throw bad('bad_track', '노래 형식이 올바르지 않아요.');
+    onlyKeys(track, ['title', 'artist', 'mbid'], '노래');
+    const { title, artist, mbid } = track;
+    if (!isName(title) || !isName(artist)) throw bad('bad_track', '노래 형식이 올바르지 않아요.');
+    if (mbid !== undefined && !isId(mbid)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
+    return { title: title.trim(), artist: artist.trim(), ...(mbid !== undefined ? { mbid } : {}) };
+  });
+}
+
 function parseGenreQuery(value: string | null): Taste['genres'] {
   const genres: Taste['genres'] = {};
   if (value === null || value === '') return genres;
@@ -126,10 +148,10 @@ function parseGenreQuery(value: string | null): Taste['genres'] {
 
 export interface Services {
   catalog: Catalog; search: SearchService; pool: PoolService; preview?: PreviewService; covers?: CoverService; cache?: CacheKeeper;
-  connect?: ConnectService; recaps?: RecapService; site?: Site; limiter?: Limiter;
+  connect?: ConnectService; recaps?: RecapService; site?: Site; limiter?: Limiter; company?: Company;
 }
 
-export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps, site = HOME, limiter = createLimiter() }: Services) {
+export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps, site = HOME, limiter = createLimiter(), company = createCompany() }: Services) {
   /** The connections of a platform are for this computer only, or for everybody when the server is on the internet. */
   const mayConnect = (req: IncomingMessage) => site.open || isLocalAddress(req.socket?.remoteAddress);
   function send(res: ServerResponse, status: number, body?: unknown) {
@@ -141,11 +163,11 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
   const fail = (res: ServerResponse, error: HttpError) =>
     send(res, error.status, { error: { code: error.code, message: error.message } } satisfies ApiErrorBody);
 
-  function readJson(req: IncomingMessage): Promise<unknown> {
+  function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<unknown> {
     const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') return Promise.reject(new HttpError(415, 'bad_content_type', '요청은 JSON이어야 해요.'));
     const declared = Number(req.headers['content-length']);
-    if (declared > MAX_BODY_BYTES) {
+    if (declared > limit) {
       req.resume();
       return Promise.reject(new HttpError(413, 'too_large', '요청이 너무 커요.'));
     }
@@ -154,7 +176,7 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
       let size = 0;
       req.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) { reject(new HttpError(413, 'too_large', '요청이 너무 커요.')); req.destroy(); return; }
+        if (size > limit) { reject(new HttpError(413, 'too_large', '요청이 너무 커요.')); req.destroy(); return; }
         parts.push(chunk);
       });
       req.on('end', () => {
@@ -183,6 +205,7 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
         res.setHeader('Retry-After', String(wait));
         throw new HttpError(429, 'too_many', '요청이 너무 많아요. 잠시 뒤에 다시 시도해 주세요.');
       }
+      if (kind && kind !== 'look' && kind !== 'cover' && kind !== 'likely' && company.came(visitorOf(req))) pool.expectNothing();
     }
     if (path === '/api/search') {
       need('GET');
@@ -281,6 +304,20 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
         throw new HttpError(503, 'unavailable', CONNECT_MESSAGES.unavailable);
       }
     }
+    if (path === '/api/connect/file/match' && connect) {
+      need('POST');
+      if (!mayConnect(req)) throw new HttpError(403, 'local_only', '이 컴퓨터에서만 쓸 수 있어요.');
+      const tracks = parseTracks(await readJson(req, MAX_MATCH_BYTES));
+      try {
+        return send(res, 200, await connect.matchTracks(tracks, visitorOf(req), signal));
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof ConnectError) throw new HttpError(error.status, error.code, error.message);
+        // Never a title or an artist: only the kind of error.
+        console.error('match failed:', error instanceof Error ? error.name : 'error');
+        throw new HttpError(503, 'unavailable', CONNECT_MESSAGES.unavailable);
+      }
+    }
     const recapPath = /^\/api\/connect\/([^/]+)\/recap$/.exec(path);
     if (recapPath && recaps) {
       need('POST');
@@ -311,6 +348,15 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
       if (!Array.isArray(artists) || artists.length > MAX_ARTISTS) throw bad('too_many_artists', `가수는 ${MAX_ARTISTS}팀까지 보낼 수 있어요.`);
       if (!artists.every(isId)) throw bad('bad_id', '가수 번호가 올바르지 않아요.');
       for (const id of new Set(artists as string[])) catalog.topSongs(id, 10, 'background').catch(() => {});
+      return send(res, 202);
+    }
+    if (path === '/api/likely') {
+      need('POST');
+      const body = await readJson(req);
+      if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
+      onlyKeys(body, ['song'], '요청');
+      if (!isId(body.song)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
+      if (!site.open || company.alone(visitorOf(req))) void pool.expect(body.song);
       return send(res, 202);
     }
     if (path === '/api/pool') {

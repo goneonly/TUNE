@@ -3,7 +3,7 @@ import { GENRES, MAX_ARTISTS, eraOf } from './genres.ts';
 import type { GenreId } from './genres.ts';
 import type { Graph } from './graph.ts';
 import { byValueThenId } from './order.ts';
-import { SMALL_GENRES } from './small-genres.ts';
+import { chosenSmall, SMALL_GENRES, smallShare } from './small-genres.ts';
 import { cosine } from './tags.ts';
 import type { TagVector } from './tags.ts';
 import type { ArtistId, Song, Taste, TasteSong } from './types.ts';
@@ -20,8 +20,13 @@ const MIN_GENRE_FIT = 0.2;
 const GENRE_VECTORS = new Map<GenreId, TagVector>(
   GENRES.map(({ id, tags }) => [id, new Map(tags.map((tag) => [tag, 1 / Math.sqrt(tags.length)]))]));
 
-/** How much a chosen small genre adds to the taste, for a strength of 1; a tag of a big genre has about 0.3. */
-const SMALL_LIFT = 1;
+/**
+ * How much a chosen small genre adds to the taste, for a strength of 1; a tag of a big genre has about 0.3. Measured over all 61
+ * (docs/impl/v3/b-small-genre-pool.md), like SMALL_BONUS.
+ */
+const SMALL_LIFT = 3;
+/** A song whose most used tag is a chosen small genre fits 1 + this times as well: a rare tag from one person looks as strong as one from many. */
+const SMALL_BONUS = 4;
 
 /** Step 1. Follows the order of GENRES, so the order of the answers never matters. `small`: chosen small genres (small-genres.ts). */
 export function tasteVector(genres: Taste['genres'], small: Taste['small'] = []): TagVector {
@@ -39,9 +44,13 @@ export function tasteVector(genres: Taste['genres'], small: Taste['small'] = [])
 
 export const genreFit = (id: GenreId, vector: TagVector) => cosine(GENRE_VECTORS.get(id)!, vector);
 
+/** K-pop groups sing in Japanese too, and one person tags such a song "j-pop": among K-pop songs that rare tag would win. It stays K-pop. */
+const isKpop = (vector: TagVector) => vector.has('k-pop') || vector.has('kpop');
+
 /** Genres that a song (or an artist) belongs to, best first. An empty vector gives []. */
 export function genresOf(vector: TagVector): GenreId[] {
   const fits = GENRES
+    .filter(({ id }) => id !== 'jpop' || !isKpop(vector))
     .map(({ id }) => ({ id, fit: genreFit(id, vector) }))
     .filter(({ fit }) => fit > 0)
     .sort((a, b) => byValueThenId(a.fit, a.id, b.fit, b.id));
@@ -60,6 +69,7 @@ export function pickTasteSongs(graph: Graph, songs: ReadonlyMap<string, Song>, t
   // Genres liked most come first, otherwise in the order of GENRES.
   const chosen = GENRES.map(({ id }) => id).filter((id) => (taste.genres[id] ?? 0) > 0)
     .sort((a, b) => taste.genres[b]! - taste.genres[a]!);
+  const small = chosenSmall(taste);
   const scored = graph.ids.map((id, i) => {
     const song = songs.get(id)!;
     const artistId = song.artists[0]!.id; // the main artist: what the per-artist limit counts
@@ -77,7 +87,7 @@ export function pickTasteSongs(graph: Graph, songs: ReadonlyMap<string, Song>, t
     }
     return {
       id, artistId, likedArtist, tags, liked, genres: genresOf(tags), era: eraMatch ? era : null,
-      score: fit * (eraMatch ? 1 + ERA_BONUS : 1) + liked,
+      score: fit * (eraMatch ? 1 + ERA_BONUS : 1) * (1 + SMALL_BONUS * Math.max(0, ...small.map((x) => smallShare(song.tags, x)))) + liked,
     };
   }).filter((s) => s.score > 0).sort((a, b) => byValueThenId(a.score, a.id, b.score, b.id));
 

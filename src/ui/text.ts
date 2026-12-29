@@ -111,6 +111,16 @@ export function fitName(name: string, width: number, sizes: readonly number[]): 
   return { size, lines: wrapText(name, width, 1, at(size)).lines };
 }
 
+/** Words are never broken: smaller letters (a share of `size`) when the longest word needs them, and at the smallest it is cut with "…". */
+export function fitWords(name: string, width: number, size: number): { share: number; text: string } {
+  // Measured at each size: small letters are a little wider for their size.
+  const at = (share: number) => measureWith(`600 ${size * share}px ${FONT_FAMILY}`);
+  const parts = name.split(/(\s+|(?<=[·-]))/);
+  const share = [1, 0.93, 0.87, 0.8].find((each) => parts.every((part) => at(each)(part) <= width));
+  if (share) return { share, text: name };
+  return { share: 0.8, text: parts.map((part) => (part.trim() ? wrapText(part, width, 1, at(0.8)).lines[0]! : part)).join('') };
+}
+
 /** What is shown as the artist of a song: songs whose artist the services do not know say so. */
 export const UNKNOWN_ARTIST = '알 수 없는 가수';
 export function artistLabel(artist: string): string {

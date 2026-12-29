@@ -2,9 +2,10 @@
 import './server-setup.ts';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CONNECT_MESSAGES, ConnectError, createConnectService, parseListens } from '../server/connect.ts';
 import type { ConnectService } from '../server/connect.ts';
+import type { NamedTrack } from '../src/api/types.ts';
 import { createCatalog } from '../server/catalog.ts';
 import { openDb } from '../server/db.ts';
 import { createPoolService } from '../server/pool.ts';
@@ -293,14 +294,81 @@ describe('what goes wrong', () => {
   });
 });
 
+describe('the songs of a history file', () => {
+  const match = (t: Test, tracks: NamedTrack[], visitor = 'a', signal = new AbortController().signal) => t.clock.until(t.service.matchTracks(tracks, visitor, signal));
+
+  it('answers in the order of the names: from the store, by id and by name', async () => {
+    const t = setupConnect();
+    for (const n of [1, 2, 3]) addSong(t.world, n, n);
+    await t.clock.until(t.catalog.loadSongs([sid(1)], 'user'));
+    t.lb.acr.set('artist 3\u0000song 3', sid(3));
+    const result = await match(t, [
+      { title: 'Nothing', artist: 'Nobody' }, { title: 'Song 3', artist: 'Artist 3' }, { title: 'Song 1 (Remastered)', artist: 'Artist 1' },
+      { title: 'Song 2', artist: 'Artist 2', mbid: sid(2) }, { title: 'song 3', artist: 'Artist 3 feat. X' },
+    ]);
+    expect(result.ids).toEqual([null, sid(3), sid(1), sid(2), sid(3)]);
+    expect(result.songs.map((s) => s.id).sort()).toEqual([sid(1), sid(2), sid(3)]);
+    expect(result.degraded).toBe(false);
+    // One question for the two names that the store does not have; the same song is asked for once.
+    const asked = t.calls.filter((c) => c.url.includes('/acr-lookup/'));
+    expect(asked.map((c) => (c.body as unknown[]).length)).toEqual([2]);
+    expect(t.calls.some((c) => c.url.includes('/user/'))).toBe(false);
+  });
+
+  it('asks for all 300 names, 50 at a time', async () => {
+    const t = setupConnect();
+    const result = await match(t, Array.from({ length: 300 }, (_, i) => ({ title: `Lost ${i}`, artist: 'Nobody' })));
+    expect(t.calls.filter((c) => c.url.includes('/acr-lookup/'))).toHaveLength(6);
+    expect(result).toEqual({ ids: Array(300).fill(null), songs: [], degraded: false });
+  });
+
+  it('says when names could not be looked up, and keeps names out of the log', async () => {
+    const t = setupConnect();
+    t.lb.acrDown = true;
+    const result = await match(t, [{ title: 'Private Song', artist: 'Private Artist' }]);
+    expect(result).toEqual({ ids: [null], songs: [], degraded: true });
+    expect(t.logs.length).toBeGreaterThan(0);
+    expect(t.logs.join('\n')).not.toContain('Private');
+  });
+
+  it('several people at once, one visitor not more than three, and a cancelled one makes room', async () => {
+    const t = setupConnect();
+    t.world.stall = ['/acr-lookup/'];
+    const begin = (visitor: string, n: number) => {
+      const stop = new AbortController();
+      const running = t.service.matchTracks([{ title: `Lost ${n}`, artist: 'Nobody' }], visitor, stop.signal);
+      running.catch(() => {});
+      return { stop, running };
+    };
+    const own = [1, 2, 3].map((n) => begin('a', n));
+    await t.clock.settle();
+    await expect(begin('a', 4).running).rejects.toMatchObject({ status: 429, code: 'busy' });
+    const others = [5, 6, 7].map((n) => begin(`b${n}`, n));
+    await expect(begin('c', 8).running).rejects.toMatchObject({ status: 429 });
+    own[0]!.stop.abort();
+    await own[0]!.running.catch(() => {});
+    const next = begin('c', 9);
+    let failed = false;
+    next.running.catch(() => { failed = true; });
+    await t.clock.settle();
+    expect(failed).toBe(false);
+    for (const { stop, running } of [...own, ...others, next]) { stop.abort(); await running.catch(() => {}); }
+  });
+});
+
 describe('the import address', () => {
   const t = setup({ genreSeeds: {}, auto: true });
-  const fake: ConnectService & { users: string[] } = {
-    users: [],
+  const fake: ConnectService & { users: string[]; tracks: NamedTrack[][] } = {
+    users: [], tracks: [],
     async importListens(_platform, user) {
       fake.users.push(user);
       if (user === 'nobody') throw new ConnectError(404, 'user_not_found', CONNECT_MESSAGES.userNotFound);
       return { listens: [{ id: sid(1), at: 1000 }], songs: [{ id: sid(1), title: 'Song 1', artist: 'Artist 1' }], found: 1, missed: 0, scanned: 1, degraded: false };
+    },
+    async matchTracks(tracks) {
+      fake.tracks.push([...tracks]);
+      if (tracks[0]!.title === 'Boom') throw new Error('Boom by Somebody');
+      return { ids: tracks.map(() => sid(1)), songs: [{ id: sid(1), title: 'Song 1', artist: 'Artist 1' }], degraded: false };
     },
   };
   const api = createApi({ catalog: t.catalog, search: createSearch(t.catalog), pool: createPoolService(t.catalog), connect: fake });
@@ -390,5 +458,39 @@ describe('the import address', () => {
   it('needs JSON', async () => {
     const reply = await post('user=x', undefined, { 'Content-Type': 'text/plain' });
     expect([reply.status, reply.json.error.code]).toEqual([415, 'bad_content_type']);
+  });
+
+  describe('for history files', () => {
+    const path = '/api/connect/file/match';
+    const good = { title: '좋은 날', artist: 'IU' };
+
+    it('takes names and ids only', async () => {
+      const reply = await post({ tracks: [good, { title: ' T ', artist: 'A', mbid: sid(1) }] }, path);
+      expect(reply.status).toBe(200);
+      expect(reply.json).toEqual({ ids: [sid(1), sid(1)], songs: [{ id: sid(1), title: 'Song 1', artist: 'Artist 1' }], degraded: false });
+      expect(fake.tracks.at(-1)).toEqual([good, { title: 'T', artist: 'A', mbid: sid(1) }]);
+      for (const [body, code] of [
+        [{ tracks: [{ ...good, at: 1 }] }, 'unknown_field'], [{ tracks: [good], user: 'x' }, 'unknown_field'], [{ tracks: [] }, 'bad_tracks'], [{}, 'bad_tracks'],
+        [{ tracks: Array(301).fill(good) }, 'bad_tracks'], [{ tracks: [{ title: 'x' }] }, 'bad_track'], [{ tracks: [{ title: ' ', artist: 'x' }] }, 'bad_track'],
+        [{ tracks: [{ title: 'x'.repeat(201), artist: 'x' }] }, 'bad_track'], [{ tracks: ['x'] }, 'bad_track'], [{ tracks: [{ ...good, mbid: 'x' }] }, 'bad_id'],
+      ] as const) {
+        const bad = await post(body, path);
+        expect([bad.status, bad.json.error.code]).toEqual([400, code]);
+      }
+      expect((await call('GET', path)).status).toBe(405);
+    });
+
+    it('takes 300 of the longest Korean names, and not much more', async () => {
+      const longest = { title: '가'.repeat(200), artist: '나'.repeat(200), mbid: sid(1) };
+      expect((await post({ tracks: Array(300).fill(longest) }, path)).status).toBe(200);
+      expect((await post({ tracks: [{ title: 'x'.repeat(500_000), artist: 'x' }] }, path).catch(() => ({ status: 413 }))).status).toBe(413);
+    });
+
+    it('logs no name when something breaks', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      expect((await post({ tracks: [{ title: 'Boom', artist: 'Somebody' }] }, path)).status).toBe(503);
+      expect(log.mock.calls).toEqual([['match failed:', 'Error']]);
+      log.mockRestore();
+    });
   });
 });

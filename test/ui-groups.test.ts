@@ -176,11 +176,11 @@ describe('the areas in the app', () => {
     expect($('.genre-groups').hasAttribute('data-moving')).toBe(false);
   });
 
-  it('lists the twelve genres in the legend', async () => {
+  it('lists the genres in the legend', async () => {
     await startSignedUp();
     byText('표시 설명').click();
     const items = all('#legend .legend-genres li');
-    expect(items).toHaveLength(12);
+    expect(items).toHaveLength(GENRES.length);
     expect(items[0]!.textContent).toBe('K-pop');
   });
 });

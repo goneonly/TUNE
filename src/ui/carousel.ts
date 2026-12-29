@@ -406,7 +406,8 @@ export function createFinalPick({ platform, openUrl = (url) => void window.open(
       stops[next]!.focus({ preventScroll: true });
     }
   });
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (isOpen()) { const keep = scroll - lo(); build(); scroll = lo() + keep; normalize(true); apply(); } }).observe(viewport);
+  // The dialog fills the window whatever is in it. The size of the row would change with the cards that are built here, while it is being reported.
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (isOpen()) { const keep = scroll - lo(); build(); scroll = lo() + keep; normalize(true); apply(); } }).observe(el);
 
   return {
     button,

@@ -21,7 +21,7 @@ export const AREA_PAD = 8;
  * Fixed, so that a new listen does not turn the whole graph around.
  */
 export const GENRE_CIRCLE: readonly GenreId[] = [
-  'alternative', 'rock', 'ballad', 'country', 'metal', 'reggae', 'jazz', 'rnb', 'hiphop', 'electronic', 'kpop', 'pop',
+  'alternative', 'rock', 'ballad', 'country', 'metal', 'reggae', 'blues', 'jazz', 'rnb', 'hiphop', 'electronic', 'kpop', 'jpop', 'pop',
 ];
 
 export interface GroupPoint { id: string; x: number; y: number; genre: GenreId | null }

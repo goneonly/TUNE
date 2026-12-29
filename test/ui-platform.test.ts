@@ -61,11 +61,11 @@ describe('the platform in the profile', () => {
 });
 
 describe('음악 플랫폼 in the profile menu', () => {
-  it('sits after 연동하기 and shows the current platform', async () => {
+  it('sits after 들은 기록 가져오기 and shows the current platform', async () => {
     save({ profile: OLD_PROFILE });
     await start();
     const texts = all('[role="menuitem"]').map((b) => b.textContent);
-    expect(texts.indexOf('음악 플랫폼 · YouTube')).toBe(texts.indexOf('연동하기') + 1);
+    expect(texts.indexOf('음악 플랫폼 · YouTube')).toBe(texts.indexOf('들은 기록 가져오기') + 1);
     expect(menuRow().querySelector('.menu-sub')!.textContent).toBe(' · YouTube');
   });
 
@@ -74,7 +74,7 @@ describe('음악 플랫폼 in the profile menu', () => {
     await openPlatforms();
     expect(dialog().hasAttribute('open')).toBe(true);
     expect($('#platform-title').textContent).toBe('음악 플랫폼 선택');
-    expect($('#platform-text').textContent).toBe('추천 카드를 누르면 이 플랫폼에서 열려요.');
+    expect($('#platform-text').textContent).toBe('‘최종 선택’에서 카드를 누르면 노래가 이 플랫폼에서 열려요.');
     expect($('dialog.platform-dialog [role="radiogroup"]').getAttribute('aria-labelledby')).toBe('platform-title');
     expect(tiles().map((t) => t.querySelector('.platform-name')!.textContent)).toEqual(
       ['YouTube', 'Apple Music', 'Spotify', 'YouTube Music', '멜론', '지니', 'FLO', '벅스']);

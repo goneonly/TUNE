@@ -117,6 +117,8 @@ const APPEARED = 0.2;
 const MAX_ZOOM = 8;
 /** At first, and after every new scene, this share of the width and height is in view. */
 export const HOME_SHARE = 0.75;
+/** The room of '최종 선택' in the lower right corner (carousel.css); on a phone the button stands below the graph. */
+const CORNER = { width: 134, height: 82 };
 const HOME_ZOOM = 1 / HOME_SHARE;
 /** The view reaches the pointer's side within about this long (time constant of the glide, ms). */
 const FOLLOW_TAU_MS = 50;
@@ -184,13 +186,14 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
   // Marks at the edge for recommendations outside the view. A view that follows the mouse brings the songs by itself, and the marks would only flicker.
   const offScreen = createOffScreen({
     songs: () => ((follow && !isNarrow()) || clock || view.k <= 1 ? [] : scene.nodes.flatMap((n) => (n.role === 'rec' ? [{ id: n.id, rank: n.rank!, title: song(n.id).title }] : []))),
-    spotOf, view: () => scene, corner: () => (isNarrow() ? null : { width: 134, height: 82 }),
+    spotOf, view: () => scene, corner: () => (isNarrow() ? null : CORNER),
     onPress: (id) => {
       const node = scene.nodes.find((n) => n.id === id);
       if (node) centre(node);
     },
   });
-  const frame = h('div', { class: 'tree-frame' }, canvas, offScreen.el, tooltip);
+  const room = h('div', { class: 'tree-room', 'aria-hidden': 'true' });
+  const frame = h('div', { class: 'tree-frame' }, canvas, offScreen.el, tooltip, room);
 
   const cards = new Map<string, Card>();
   let edges: Edge[] = [];
@@ -458,7 +461,7 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
       spots.push({ node, x, y, width: width * grownNow + clear, height: height * grownNow + clear, label, shorter: isMajor(node) ? [labelText(node, song(node.id), 104), labelText(node, song(node.id), 72)] : node.recent ? [labelText(node, song(node.id), 72)] : undefined });
     }
     const labels = new Map(spots.map((s) => [s.node.id, s]));
-    for (const [id, offset] of arrangeLabels(spots, scene)) {
+    for (const [id, offset] of arrangeLabels(spots, scene, isNarrow() ? [] : [{ x: scene.width - CORNER.width / 2, y: scene.height - CORNER.height / 2, ...CORNER }])) {
       const card = cards.get(id)!;
       card.offset = offset;
       card.label.text = labels.get(id)!.label!;
@@ -1575,7 +1578,9 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     tooltip.hidden = true;
   }
 
-  if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(frame);
+  // Not the frame itself: on a phone its height follows from the graph that onResize draws, and a watched size that changes while it is being
+  // reported makes the browser complain about a loop. `room` has only the sizes that the graph depends on (style.css).
+  if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(room);
 
   return {
     el: frame,
@@ -1610,6 +1615,12 @@ export function createTree({ song, name, reason, genre, onPress, effect: effectO
     },
     /** Glides back to the first view, whatever the view is now. The songs do not change. */
     goHome,
+    /** The first view, or a wider one when these songs are not all in it. '전체 보기' stays. */
+    showFirst(ids: readonly string[]): void {
+      if (wish.k === 1) return;
+      goHome();
+      showSongs(ids);
+    },
     /** Brings a song into view when the tree is zoomed in. */
     reveal(id: string): void {
       const node = scene.nodes.find((n) => n.id === id);

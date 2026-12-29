@@ -191,7 +191,7 @@ describe('deleting', () => {
 
   it('disconnecting deletes the recap, and the next one is about this app again', async () => {
     await loaded();
-    await menu('연동하기');
+    await menu('들은 기록 가져오기');
     byText(CONNECT_TEXTS.disconnect).click();
     byText(CONNECT_TEXTS.confirmYes).click();
     await flush();

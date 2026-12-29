@@ -1,7 +1,7 @@
 // @vitest-environment node
 import './server-setup.ts';
 import { describe, expect, it } from 'vitest';
-import { BLOCK_PAUSE_MS, MIN_GAP_MS, TIMEOUT_MS } from '../server/config.ts';
+import { AHEAD_IDLE_MS, BLOCK_PAUSE_MS, MIN_GAP_MS, TIMEOUT_MS } from '../server/config.ts';
 import { createUpstream, UpstreamError } from '../server/upstream.ts';
 import type { UpstreamOptions } from '../server/upstream.ts';
 import { createClock, createFakeFetch, gapsOf, htmlReply, jsonReply, statusReply } from './server-helpers.ts';
@@ -45,6 +45,39 @@ describe('upstream: pacing', () => {
     const user = upstream.request(A + 'user', { priority: 'user' });
     await clock.until(Promise.all([first, background, user]));
     expect(net.calls.map((c) => c.url.slice(A.length))).toEqual(['first', 'user', 'background']);
+  });
+
+  it('sends work ahead only after everything else, and only when no user has asked for a while', async () => {
+    const { clock, net, upstream } = setup(ok);
+    const start = clock.now();
+    const first = upstream.request(A + 'user 1', { priority: 'user' });
+    const ahead = upstream.request(A + 'ahead', { priority: 'ahead' });
+    const background = upstream.request(A + 'background', { priority: 'background' });
+    await clock.advance(1200);
+    const second = upstream.request(A + 'user 2', { priority: 'user' });
+    await clock.until(Promise.all([first, ahead, background, second]));
+    expect(net.calls.map((c) => decodeURIComponent(c.url.slice(A.length)))).toEqual(['user 1', 'background', 'user 2', 'ahead']);
+    expect(net.calls[3]!.at - net.calls[2]!.at).toBeGreaterThanOrEqual(AHEAD_IDLE_MS);
+    expect(net.calls[3]!.at - start).toBeGreaterThanOrEqual(AHEAD_IDLE_MS + 2200);
+  });
+
+  it('drops cancelled work ahead from the line, but finishes the one that is on its way, which a user can join', async () => {
+    const clock = createClock();
+    let release = () => {};
+    const net = createFakeFetch(clock, () => new Promise<Response>((resolve) => { release = () => resolve(ok()); }));
+    const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep });
+    const cancel = new AbortController();
+    const onItsWay = upstream.request(A + '1', { priority: 'ahead', signal: cancel.signal });
+    await clock.settle();
+    const waiting = kindOf(upstream.request(A + '2', { priority: 'ahead', signal: cancel.signal }));
+    cancel.abort();
+    const user = upstream.request(A + '1', { priority: 'user' });
+    release();
+    await clock.settle();
+    expect(await waiting).toBe('aborted');
+    expect(await Promise.all([onItsWay, user])).toEqual([{ ok: true }, { ok: true }]);
+    await clock.advance(20_000);
+    expect(net.calls).toHaveLength(1);
   });
 
   it('raises a waiting request to user priority when a user joins it', async () => {

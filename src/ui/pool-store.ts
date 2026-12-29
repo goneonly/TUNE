@@ -33,7 +33,8 @@ const sorted = (record: object) => Object.entries(record).sort(([a], [b]) => (a 
 
 /** What a pool is about. The removed songs are not part of it: they are left out of the calculation here, whether or not the pool has them. */
 export const keyOf = (taste: Taste, history: readonly string[]): string =>
-  JSON.stringify([sorted(taste.genres), sorted(taste.artists), [...taste.eras].sort(), history]);
+  // The small genres stand at the end, and only when there are any: a pool stored before they counted still fits a taste without them.
+  JSON.stringify([sorted(taste.genres), sorted(taste.artists), [...taste.eras].sort(), history, ...(taste.small?.length ? [[...taste.small].sort()] : [])]);
 
 /** Whether it can serve these removed songs: one that was brought back is in it, and one that was taken out has a name. */
 export function fits({ asked, pool, genres }: Kept, removed: readonly string[]): boolean {
