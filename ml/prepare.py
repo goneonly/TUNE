@@ -1,6 +1,8 @@
 """Makes the files for training and comparing from the raw pieces (docs/impl/dl/contract.md, chapters 1-3).
 
 Run: python3 ml/prepare.py [--sample <listenbrainz-sample-dump-*.tar.zst>] [--pieces 4] [--out ml/data/out]
+     [--korean ml/data/korean/artists-0-8.json]  Korean artists as ml/korean.py finds them; the sample alone misses many
+     [--also ml/data/out/songs.jsonl]           keeps these songs too, so that two models can be compared on the same songs
 The sample archive (tags, countries, years, lengths) is read once and kept in ml/data/sample/.
 Everything that is counted or learned uses listens before T_VAL only. All choices by chance use SEED.
 """
@@ -127,7 +129,7 @@ def load(pieces):
     number = np.random.default_rng(SEED).permutation(before[-1]).astype(np.int32)
     who = np.concatenate([number[before[n] + part[1]] for n, part in enumerate(parts)])
     when = np.concatenate([part[2] for part in parts])
-    counts = {'listens': total, 'people': sum(map(len, people)), 'listensWithId': len(who) + twice, 'peopleWithId': int(before[-1]), 'sameTwice': twice}
+    counts = {'perPiece': np.diff(before).tolist(), 'listens': total, 'people': sum(map(len, people)), 'listensWithId': len(who) + twice, 'peopleWithId': int(before[-1]), 'sameTwice': twice}
     return who, when, code, ids, counts
 
 
@@ -261,6 +263,9 @@ def main() -> None:
     parser.add_argument('--sample')
     parser.add_argument('--pieces', type=int, default=4)
     parser.add_argument('--out', type=Path, default=OUT)
+    parser.add_argument('--korean', type=Path)
+    parser.add_argument('--also', type=Path)
+    parser.add_argument('--min-korean', type=int, default=MIN_USERS_KR)
     args = parser.parse_args()
     out = args.out
     work = out.parent / 'work'     # for train.py and check.py only, not for the comparison
@@ -270,6 +275,8 @@ def main() -> None:
     info = sample_info(args.sample)
     artists_known, recordings_known = info['artists'], info['recordings']
     korean_artists = {id_ for id_, a in artists_known.items() if a.get('code') == 'KOR' or a.get('area') in ('South Korea', 'Seoul')}
+    if args.korean:
+        korean_artists |= set(json.loads(args.korean.read_text()))
     say('sample:', len(recordings_known), 'recordings,', len(artists_known), 'artists,', len(korean_artists), 'Korean')
 
     who, when, code, ids, meta_counts = load(args.pieces)
@@ -292,10 +299,15 @@ def main() -> None:
     for c, id_ in zip(maybe, ids_maybe):
         title, artist, artists = names[id_]
         korean[c] = bool(hangul.search(title) or hangul.search(artist) or any(a in korean_artists for a in artists))
-    chosen = np.flatnonzero((users >= MIN_USERS) | (korean & (users >= MIN_USERS_KR)))
+    chosen = np.flatnonzero((users >= MIN_USERS) | (korean & (users >= args.min_korean)))
     fits = len(chosen)
     # Korean songs first, then by people and listens; only matters above MAX_SONGS.
     chosen = chosen[np.lexsort((chosen, -listens[chosen], -users[chosen], ~korean[chosen]))][:MAX_SONGS]
+    learn = set(ids.take(pa.array(chosen)).to_pylist())     # the songs a model file holds
+    if args.also:
+        older = pa.array([json.loads(line)['id'] for line in args.also.open(encoding='utf-8')], ids.type)
+        at = pc.index_in(older, value_set=ids).drop_null().to_numpy(zero_copy_only=False)
+        chosen = np.union1d(chosen, at[users[at] >= MIN_USERS_KR])
     chosen_ids = ids.take(pa.array(chosen)).to_pylist()
     order = sorted(range(len(chosen)), key=lambda i: chosen_ids[i])
     chosen, chosen_ids = chosen[order], [chosen_ids[i] for i in order]
@@ -334,7 +346,11 @@ def main() -> None:
     keep = ~skipped & (place[t_code] >= 0)
     s_who, s_number, s_song = t_who[keep], number[keep], place[t_code[keep]]
     assert when[training].max() < val
-    np.savez(work / 'sessions.npz', who=s_who, session=s_number, song=s_song, when=when[training][keep])   # in the order of time
+    (work / 'learn.json').write_text(json.dumps(sorted(learn)))
+    # Which piece a person is from: person numbers are given out in the same way in load().
+    piece = np.empty(sum(meta_counts['perPiece']), np.int8)
+    piece[np.random.default_rng(SEED).permutation(len(piece))] = np.repeat(np.arange(len(meta_counts['perPiece'])), meta_counts['perPiece'])
+    np.savez(work / 'sessions.npz', piece=piece, who=s_who, session=s_number, song=s_song, when=when[training][keep])   # in the order of time
     say('sessions', len(np.unique(s_number)), 'listens in them', len(s_song), 'skipped', int(skipped.sum()))
     lists = co_listens(s_who, s_number, s_song, len(songs))
     write_lines(out / 'lists.jsonl', ({'id': id_, 'similar': [[chosen_ids[j], score] for j, score in line]} for id_, line in zip(chosen_ids, lists)))

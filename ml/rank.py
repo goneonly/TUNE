@@ -1,8 +1,10 @@
 """Learns the choice of the five songs from the signals of ml/eval/rank.ts (docs/impl/dl/ranking.md).
 
 Run: python3 ml/rank.py cv              five groups of people of train-live: every kind and strength
+     python3 ml/rank.py shipped              learned anew (linear 0.01 2, five groups) against server/data/ranking.json
      python3 ml/rank.py export KIND L2 STRENGTH            the file the server reads (linear only)
      python3 ml/rank.py check KIND L2 STRENGTH NAME...     learns from all of train-live, measures NAME (val-live ...)
+At the end of any of them: --train=NAME for other signals than train-live, --file=PATH for another file than server/data/ranking.json.
 """
 import json
 import sys
@@ -126,7 +128,10 @@ def baseline(cases, lam):
 
 if __name__ == '__main__':
     torch.set_num_threads(4)
-    cases, info = read('train-live')
+    options = dict(a[2:].split('=', 1) for a in sys.argv if a.startswith('--'))
+    sys.argv = [a for a in sys.argv if not a.startswith('--')]
+    ranking = Path(options.get('file', Path(__file__).parent.parent / 'server' / 'data' / 'ranking.json'))
+    cases, info = read(options.get('train', 'train-live'))
     lam = info['lambda']
     if sys.argv[1] == 'cv':
         baseline(cases, lam)
@@ -145,12 +150,26 @@ if __name__ == '__main__':
                     rows.append((np.array([ndcg(p, c) for p, c in zip(chosen, cases)]), f'{kind} {l2} {strength}', chosen))
         for values, name, chosen in sorted(rows, key=lambda r: -r[0].mean()):
             line(name, values, chosen, cases)
+    elif sys.argv[1] == 'shipped':
+        baseline(cases, lam)
+        shipped = json.loads(ranking.read_text())
+        old = [picks(sum(shipped[info['signals'][k]] * c['x'][:, k].astype(np.float64) for k in USED), c['sim'], lam) for c in cases]
+        groups = np.random.default_rng(1).permutation(max(c['person'] for c in cases) + 1) % 5
+        learned = [learn([c for c in cases if groups[c['person']] != g], 'linear', 0.01) for g in range(5)]
+        new = [picks(2 * learned[groups[c['person']]](c).astype(np.float64), c['sim'], lam) for c in cases]
+        a, b = (np.array([ndcg(p, c) for p, c in zip(chosen, cases)]) for chosen in (old, new))
+        line('shipped values', a, old, cases)
+        line('learned anew', b, new, cases)
+        people = {}
+        for c, d in zip(cases, b - a):
+            people.setdefault(c['person'], []).append(d)
+        print('anew - shipped', interval(np.array([np.mean(v) for v in people.values()])))
     elif sys.argv[1] == 'export':
         kind, l2, strength = sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
         assert kind == 'linear'
         score = learn(cases, kind, l2)
         weights = strength * score.net.line.weight[0].detach().numpy() / score.spread
-        file = Path(__file__).parent.parent / 'server' / 'data' / 'ranking.json'
+        file = ranking
         file.write_text(json.dumps({info['signals'][k]: round(float(w), 4) for k, w in zip(USED, weights)}, indent=2) + '\n')
         print(file.read_text())
     else:

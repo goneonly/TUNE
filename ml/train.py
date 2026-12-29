@@ -23,11 +23,14 @@ SEED_SONGS = 12    # latest different songs whose lists give the songs to rank
 
 
 class Data:
-    def __init__(self):
+    def __init__(self, first: int | None = None):
         self.ids = [json.loads(line)['id'] for line in (OUT / 'songs.jsonl').open(encoding='utf-8')]
         place = {id_: i for i, id_ in enumerate(self.ids)}
         kept = np.load(WORK / 'sessions.npz')
         who, session, song = kept['who'], kept['session'], kept['song']
+        if first:
+            ok = kept['piece'][who] < first
+            who, session, song = who[ok], session[ok], song[ok]
         # A song played again and again in a row says nothing about other songs.
         fresh = np.concatenate([[True], (song[1:] != song[:-1]) | (session[1:] != session[:-1])])
         self.who, self.session, self.song = who[fresh], session[fresh], song[fresh].astype(np.int64)
@@ -173,9 +176,11 @@ def main() -> None:
     parser.add_argument('--seeds', type=int, nargs='*', default=[])
     parser.add_argument('--device', default='mps' if torch.backends.mps.is_available() else 'cpu')
     parser.add_argument('--out', type=Path, default=OUT)
+    parser.add_argument('--first', type=int, help='learns from the people of the first pieces only; the file is called item2vec-first<n>')
     args = parser.parse_args()
     OUT, WORK = args.out, args.out.parent / 'work'
-    data = Data()
+    data = Data(args.first)
+    name = NAME + (f'-first{args.first}' if args.first else '')
     print(len(data.ids), 'songs,', len(data.song), 'listens in sessions,', len(data.val), 'val cases', flush=True)
     chance = np.random.default_rng(0)
     print('by chance ', judge(data, lambda w, c: chance.random(len(c))))
@@ -196,10 +201,10 @@ def main() -> None:
         vectors = train(data, CHOSEN, seed, args.device)
         result = judge(data, by_vectors(vectors))
         print('seed', seed, result, flush=True)
-        path = OUT / f'vectors-{NAME}-s{seed}'
+        path = OUT / f'vectors-{name}-s{seed}'
         vectors.tofile(path.with_suffix('.f32'))
         path.with_suffix('.json').write_text(json.dumps({
-            'dim': CHOSEN['dim'], 'count': len(data.ids), 'name': NAME, 'seed': seed,
+            'dim': CHOSEN['dim'], 'count': len(data.ids), 'name': name, 'seed': seed,
             'settings': {**CHOSEN, 'device': args.device, 'notLearned': int((~vectors.any(axis=1)).sum()), 'valCheck': result}}, indent=2) + '\n')
 
 
