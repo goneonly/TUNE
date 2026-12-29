@@ -33,6 +33,12 @@ export const SEEDS_BESIDE_SMALL = 2;
 export const SMALL_SEEDS_KEPT = 12;
 /** Shipped songs of the chosen small genres that a pool takes in, all of them together, before songs that only have room there. */
 export const SMALL_FILL = 40;
+/** Songs found by the learned model (taste-model.ts): the most that join a pool, how many are looked at, and how much being well known counts. Chosen in docs/impl/dl/candidates.md. */
+export const LEARNED_PLACES = 60;
+export const LEARNED_LOOK = 100;
+export const LEARNED_POPULAR = 0.4;
+/** The lists of so many of them are asked for in the background, so that later pools know who listens to them together. */
+export const LEARNED_LISTS = 6;
 export const MIN_RICH_LIST = 10;
 export const SYNC_LISTS = 6;
 export const EXPAND = 10;

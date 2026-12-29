@@ -7,6 +7,7 @@ import { genresFromTags } from './db.ts';
 import type { Db, RawTag, SongInfo, SongRow } from './db.ts';
 import { createSources } from './sources.ts';
 import type { ArtistNames } from './same-artist.ts';
+import type { TasteModel } from './taste-model.ts';
 import type { RecordingMetadata, SimilarRow, Sources } from './sources.ts';
 import { isAbort, isEarly, RANK, UpstreamError } from './upstream.ts';
 import type { Early, Priority, Upstream } from './upstream.ts';
@@ -45,6 +46,8 @@ export interface Catalog {
   smallSeeds: Record<string, string[]>;
   /** The names of the shipped artists (same-artist.ts). */
   artistNames: ArtistNames;
+  /** The learned songs (taste-model.ts), when there are any. */
+  model?: TasteModel;
   /** Hit, stale and miss counters (server/cache.ts), shared with search, previews and covers. */
   stats: CacheStats;
 }
@@ -56,6 +59,7 @@ export interface CatalogOptions {
   genreSeeds?: Record<string, string[]>;
   smallSeeds?: Record<string, string[]>;
   artistNames?: ArtistNames;
+  model?: TasteModel;
   stats?: CacheStats;
 }
 
@@ -126,7 +130,7 @@ function createBatchLoader(size: number, fetchBatch: (batch: string[], priority:
   return { run, busy: (id: string) => jobs.has(id) };
 }
 
-export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, smallSeeds = {}, artistNames = new Map(), stats = createStats() }: CatalogOptions): Catalog {
+export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, smallSeeds = {}, artistNames = new Map(), model, stats = createStats() }: CatalogOptions): Catalog {
   const ahead = { left: 0 };
   const likely = { left: 0 };
   const sources = createSources({
@@ -345,6 +349,6 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     }
   }
 
-  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, stats };
+  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, model, stats };
 }
 

@@ -3,6 +3,7 @@ import { createCatalog } from '../server/catalog.ts';
 import type { Catalog } from '../server/catalog.ts';
 import { importBootstrap, openDb } from '../server/db.ts';
 import type { Bootstrap } from '../server/db.ts';
+import type { TasteModel } from '../server/taste-model.ts';
 import { createUpstream } from '../server/upstream.ts';
 import { createClock, createFakeFetch, jsonReply, statusReply } from './server-helpers.ts';
 import type { Call } from './server-helpers.ts';
@@ -155,13 +156,13 @@ function createAutoClock(): ReturnType<typeof createClock> {
   return { ...manual, now: () => virtual, sleep };
 }
 
-export function setup(options: { bootstrap?: Bootstrap; genreSeeds?: Record<string, string[]>; auto?: boolean } = {}): Setup {
+export function setup(options: { bootstrap?: Bootstrap; genreSeeds?: Record<string, string[]>; auto?: boolean; model?: TasteModel } = {}): Setup {
   const world = createWorld();
   const clock = options.auto ? createAutoClock() : createClock();
   const net = createFakeFetch(clock, handlerOf(world));
   const upstream = createUpstream({ fetch: net.fetch, now: clock.now, sleep: clock.sleep });
   const db = openDb();
   if (options.bootstrap) importBootstrap(db, options.bootstrap);
-  const catalog = createCatalog({ db, upstream, now: clock.now, genreSeeds: options.genreSeeds ?? options.bootstrap?.genreSeeds ?? {} });
+  const catalog = createCatalog({ db, upstream, now: clock.now, genreSeeds: options.genreSeeds ?? options.bootstrap?.genreSeeds ?? {}, model: options.model });
   return { world, clock, catalog, db, calls: net.calls, callsTo: (part) => net.calls.filter((c) => c.url.includes(part)) };
 }

@@ -18,6 +18,7 @@ import { createApi, createStatic } from './routes.ts';
 import { createSearch } from './search.ts';
 import { artistNamesOf } from './same-artist.ts';
 import { smallSeedsOf } from './small-seeds.ts';
+import { loadTasteModel } from './taste-model.ts';
 import { createUpstream } from './upstream.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -39,7 +40,8 @@ if (added > 0) console.log(`기본 노래 ${added}곡을 넣었어요.`);
 const limits = cacheLimits(site.open ? { ...SMALL_CACHE, ...process.env } : process.env);
 const stats = createStats();
 const upstream = createUpstream({ log: (line) => console.log(line), ...(site.open ? { maxWaiting: MAX_WAITING } : {}) });
-const catalog = createCatalog({ db, upstream, genreSeeds: bootstrap.genreSeeds, smallSeeds: smallSeedsOf(bootstrap), artistNames: artistNamesOf(bootstrap.songs), stats });
+const model = loadTasteModel(fileURLToPath(new URL('./data/taste-model.bin', import.meta.url)), process.env, (line) => console.log(line));
+const catalog = createCatalog({ db, upstream, genreSeeds: bootstrap.genreSeeds, smallSeeds: smallSeedsOf(bootstrap), artistNames: artistNamesOf(bootstrap.songs), stats, model });
 const covers = createCoverService({ db, dir: `${dataDir}/covers`, log: (line) => console.log(line), capBytes: limits.coverBytes, stats });
 // The shipped songs and the songs that stand for a genre are never removed from the cache.
 const cache = createCacheKeeper({
