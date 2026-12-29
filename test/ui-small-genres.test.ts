@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApiClient } from '../src/api/client';
 import { cleanProfile, tasteOf } from '../src/ui/profile';
 import { SMALL_TEXTS } from '../src/ui/signup';
 import { load, save as store } from '../src/ui/storage';
 import { parseTaste } from '../server/routes';
-import { $, all, byText, card, fakeApi, poolFor, PROFILE, S, start, startSignedUp, stored, type } from './ui-stub';
+import { $, all, ARTISTS, byText, card, fakeApi, flush, poolFor, PROFILE, S, start, startSignedUp, stored, type } from './ui-stub';
 
 vi.mock('../src/core/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/core/index')>()),
@@ -69,6 +70,64 @@ describe('the sign-up', () => {
     bubble('pop').click();
     bubble('rock').click();
     expect(all('.small-chip[data-key="pop rock"]')).toHaveLength(1);
+  });
+});
+
+describe('the artists of the sign-up', () => {
+  /** The fake Api passes the genres on only: this one also writes down the small ones. */
+  const listening = () => {
+    const api = fakeApi();
+    const asked: unknown[] = [];
+    const { artists } = api;
+    api.artists = (genres, signal, small) => { asked.push(small); return artists(genres, signal); };
+    return { api, asked };
+  };
+  const back = () => byText('뒤로').click();
+
+  it('are asked for with the small genres, and again when only those changed', async () => {
+    const { api, asked } = listening();
+    await start(true, api);
+    type('#signup-name', '테스트');
+    next();
+    bubble('jazz').click();
+    next(); back();
+    chip('bebop').click();
+    next(); back(); next(); back();
+    expect(asked).toEqual([[], ['bebop']]);
+    chip('bebop').click();
+    next();
+    expect(asked).toEqual([[], ['bebop'], []]);
+  });
+
+  it('are shown at once when they fit a small genre, also those with other big genres', async () => {
+    const { api } = listening();
+    api.handlers.artists = () => ({
+      artists: [{ id: ARTISTS[0]!.id, name: '하나', genres: ['pop'] }, { id: ARTISTS[1]!.id, name: '둘', genres: ['jazz'] }, { id: ARTISTS[2]!.id, name: '셋', genres: ['pop'] }], fitting: 2,
+    });
+    await start(true, api);
+    type('#signup-name', '테스트');
+    next();
+    bubble('jazz').click();
+    chip('bebop').click();
+    next();
+    await flush();
+    expect(all('.bubbles[aria-label="가수"] .slot').map((el) => el.dataset.key)).toEqual([ARTISTS[0]!.id, ARTISTS[1]!.id]);
+  });
+});
+
+describe('the client', () => {
+  it('sends the small genres of the chosen ones, and the old address without any', async () => {
+    const urls: string[] = [];
+    let answer: unknown = { artists: [], fitting: 0 };
+    const api = createApiClient((async (url: string) => { urls.push(url); return new Response(JSON.stringify(answer)); }) as unknown as typeof fetch);
+    const { signal } = new AbortController();
+    expect(await api.artists({ rnb: 2 }, signal, ['contemporary r&b', 'soul', 'bebop'])).toEqual({ artists: [], fitting: 0 });
+    answer = { artists: [] };
+    expect(await api.artists({ rnb: 2 }, signal, [])).toEqual({ artists: [] });
+    await api.artists({ rnb: 2 }, signal);
+    expect(urls).toEqual(['/api/artists?genres=rnb%3A2&small=contemporary%20r%26b%2Csoul&limit=120', '/api/artists?genres=rnb%3A2&limit=120', '/api/artists?genres=rnb%3A2&limit=120']);
+    answer = { artists: [], fitting: 'x' };
+    await expect(api.artists({ rnb: 2 }, signal, ['soul'])).rejects.toMatchObject({ code: 'bad_response' });
   });
 });
 

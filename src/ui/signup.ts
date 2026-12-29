@@ -225,8 +225,10 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     drawArtists();
   });
 
-  /** The artists for the chosen genres, as the server orders them; null while they are being fetched or when that failed. */
+  /** The artists for the chosen genres, big and small, as the server orders them; null while they are being fetched or when that failed. */
   let list: ArtistBrief[] | null = null;
+  /** So many at its front fit the chosen small genres, also when their own big genres are others. */
+  let fitting = 0;
   let listState: 'loading' | 'failed' | 'done' = 'loading';
   let loadedFor: string | null = null;
   let listRequest: AbortController | null = null;
@@ -250,17 +252,18 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
   const remember = (items: readonly ArtistBrief[]) => items.forEach(({ id, name }) => names.set(id, name));
 
   function loadArtists(): void {
-    const key = JSON.stringify(genres);
+    const key = JSON.stringify([genres, small]);
     if (loadedFor === key && listState !== 'failed') return;
     loadedFor = key;
     listRequest?.abort();
     const mine = (listRequest = new AbortController());
     list = null;
     listState = 'loading';
-    api.artists(genres, mine.signal).then(({ artists }) => {
+    api.artists(genres, mine.signal, small).then(({ artists, fitting: first = 0 }) => {
       if (mine !== listRequest) return;
       remember(artists);
       list = artists;
+      fitting = first;
       listState = 'done';
       if (step === 2) drawArtists();
     }, (error: unknown) => {
@@ -393,7 +396,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     const showAll = searching || limit > PAGE || !results.some((a) => fits(a.genres));
     // Chosen artists stay in sight, wherever they are in the order, also when the list does not have them.
     const chosen = searching ? [] : Object.keys(liked).filter((id) => !results.some((a) => a.id === id)).map((id): ArtistBrief => ({ id, name: names.get(id) ?? id, genres: [] }));
-    const wanted = results.filter((a, i) => (i < limit && (showAll || fits(a.genres))) || (!searching && liked[a.id]));
+    const wanted = results.filter((a, i) => (i < limit && (showAll || i < fitting || fits(a.genres))) || (!searching && liked[a.id]));
     const view = searching ? searchView : listView;
     if (view.of !== results) {
       view.of = results;

@@ -18,6 +18,8 @@ export interface SongRow {
   /** When the Cover Art Archive last said it has no picture for this song (server/covers.ts). */
   cover_missing_at: number | null;
   meta_at: number | null; meta_missing: number; listens: number | null; listens_at: number | null;
+  /** How many people listened to it; null: not asked yet. */
+  listeners: number | null;
   /** When the song was last read (design doc 4.3); NULL until then. The least recently used songs are removed first. */
   used_at: number | null;
   /** JSON string[]: artists who sang or played on the song (④ recording.rels). NULL: not known. */
@@ -81,7 +83,7 @@ const escapeLike = (word: string) => word.replace(/[\\%_]/g, '\\$&');
 export const songSearchText = (title: string, artist: string) => `${plain(title)} ${plain(artist)}`;
 export const artistSearchText = (name: string) => `${plain(name)} ${plain(KOREAN_NAMES[name] ?? '')}`;
 
-const TABLES = ['songs', 'artists', 'song_artists', 'similar_songs', 'similar_lists', 'similar_artists', 'search_cache'];
+const TABLES = ['songs', 'artists', 'song_artists', 'similar_songs', 'similar_lists', 'similar_artists', 'search_cache', 'artist_parts'];
 const SCHEMA = `
 CREATE TABLE songs (
   id TEXT PRIMARY KEY,
@@ -142,6 +144,12 @@ export function openDb(path = ':memory:') {
     db.exec(SCHEMA);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
+  // Artists that were searched: when their best known songs came (at), how many recordings the service has of them (total; NULL: not known
+  // yet) and the part of those to ask for next (catalog.ts completeArtist). Not in SCHEMA, so that a store in use is kept.
+  db.exec('CREATE TABLE IF NOT EXISTS artist_parts (artist_id TEXT PRIMARY KEY, at INTEGER NOT NULL, next INTEGER NOT NULL, total INTEGER) STRICT');
+
+  // Later than the rest as well, and added to a store in use.
+  if (!db.prepare('PRAGMA table_info(songs)').all().some((column) => column.name === 'listeners')) db.exec('ALTER TABLE songs ADD COLUMN listeners INTEGER');
 
   const statements = new Map<string, ReturnType<DatabaseSync['prepare']>>();
   const stmt = (sql: string) => {
@@ -332,9 +340,9 @@ export function openDb(path = ':memory:') {
     setCoverMissing(id: string, at: number | null) { run('UPDATE songs SET cover_missing_at = ? WHERE id = ?', at, id); },
 
     // --- listens
-    setListens(entries: readonly (readonly [string, number | null])[], at: number) {
+    setListens(entries: readonly (readonly [id: string, listens: number | null, listeners?: number])[], at: number) {
       transaction(() => {
-        for (const [id, count] of entries) run('UPDATE songs SET listens = ?, listens_at = ? WHERE id = ?', count, at, id);
+        for (const [id, count, people] of entries) run('UPDATE songs SET listens = ?, listens_at = ?, listeners = COALESCE(?, listeners) WHERE id = ?', count, at, people ?? null, id);
       });
     },
 
@@ -358,6 +366,11 @@ export function openDb(path = ':memory:') {
     setTopAt(artistId: string, at: number) {
       run(`INSERT OR IGNORE INTO artists (id, name, search) VALUES (?, '', ' ')`, artistId);
       run('UPDATE artists SET top_at = ? WHERE id = ?', at, artistId);
+    },
+    getArtistParts: (artistId: string) =>
+      get<{ at: number; next: number; total: number | null }>('SELECT at, next, total FROM artist_parts WHERE artist_id = ?', artistId),
+    setArtistParts(artistId: string, at: number, next: number, total: number | null) {
+      run('INSERT OR REPLACE INTO artist_parts (artist_id, at, next, total) VALUES (?, ?, ?, ?)', artistId, at, next, total);
     },
     getSimilarArtists(artistId: string) {
       const at = get<{ similar_at: number | null }>('SELECT similar_at FROM artists WHERE id = ?', artistId)?.similar_at ?? null;
@@ -453,6 +466,7 @@ export function openDb(path = ':memory:') {
             credited.add(row.artist_id);
           }
           run(`UPDATE artists SET top_at = NULL WHERE id IN (SELECT artist_id FROM song_artists WHERE song_id IN (${m}))`, ...part);
+          run(`DELETE FROM artist_parts WHERE artist_id IN (SELECT artist_id FROM song_artists WHERE song_id IN (${m}))`, ...part);
           run(`DELETE FROM song_artists WHERE song_id IN (${m})`, ...part);
           run(`DELETE FROM similar_songs WHERE song_id IN (${m})`, ...part);
           run(`DELETE FROM similar_lists WHERE song_id IN (${m})`, ...part);

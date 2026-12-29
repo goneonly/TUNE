@@ -91,6 +91,9 @@ export const SIMILAR_ARTISTS_ALGORITHM =
 
 export const METADATA_BATCH = 100;
 export const POPULARITY_BATCH = 1000;
+/** What one request of ⑦ gives at most, and how many recordings a part of a longer list should have, so that it stays below (catalog.ts completeArtist). */
+export const ARTIST_PAGE = 100;
+export const ARTIST_PART = 80;
 
 const DAY = 86_400_000;
 /** How long stored information stays fresh (design doc 4.1). Older information is replaced when it can be, kept when not. */

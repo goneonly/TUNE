@@ -56,6 +56,9 @@ const array = (value: unknown, what: string): unknown[] => {
 /** Characters that mean something to the search syntax of MusicBrainz. */
 export const escapeLucene = (query: string) => query.replace(/([+\-&|!(){}[\]^"~*?:\\/])/g, '\\$1');
 
+/** How often a song was listened to, and by how many people. */
+export interface Popularity { listens: number | null; listeners: number | null }
+
 export function createSources(upstream: Upstream) {
   /**
    * ④ and ⑤ take many ids at once, and everybody waits in the same line. So ids go along with a request of the same kind that has not
@@ -193,16 +196,16 @@ export function createSources(upstream: Upstream) {
   }
 
   /** ⑤ POST LB/popularity/recording, up to 1000 ids (an empty list is a 400, so it is never sent). */
-  async function popularity(ids: readonly string[], call: Call): Promise<Map<string, number | null>> {
-    const result = new Map<string, number | null>();
+  async function popularity(ids: readonly string[], call: Call): Promise<Map<string, Popularity>> {
+    const result = new Map<string, Popularity>();
     if (ids.length === 0) return result;
     if (ids.length > POPULARITY_BATCH) throw new RangeError(`at most ${POPULARITY_BATCH} ids`);
     const rows = array(await askTogether(`${LB}/popularity/recording`, ids, POPULARITY_BATCH, (all) => ({ recording_mbids: all }), call), 'popularity');
     const wanted = new Set(ids);
     for (const row of rows) {
       if (!isRecord(row) || !isId(row.recording_mbid) || !wanted.has(row.recording_mbid)) continue;
-      const count = row.total_listen_count;
-      result.set(row.recording_mbid, typeof count === 'number' && Number.isFinite(count) ? Math.max(0, Math.round(count)) : null);
+      const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : null);
+      result.set(row.recording_mbid, { listens: count(row.total_listen_count), listeners: count(row.total_user_count) });
     }
     return result;
   }
@@ -230,17 +233,11 @@ export function createSources(upstream: Upstream) {
     return hits;
   }
 
-  /** ⑦ GET MB/recording: official studio releases of one artist, 100 at most, in no useful order. */
-  async function artistRecordings(artistId: string, call: Call): Promise<ArtistRecording[]> {
-    const strict = `arid:${artistId} AND status:official AND primarytype:(album OR single OR ep) AND NOT secondarytype:(live OR remix OR compilation)`;
-    const ask = async (query: string) => {
-      const url = `${MB}/recording?fmt=json&limit=100&query=${encodeURIComponent(query)}`;
-      const answer = await upstream.request(url, call);
-      if (!isRecord(answer)) throw bad('recording search is not an object');
-      return array(answer.recordings, 'recordings');
-    };
-    let rows = await ask(strict);
-    if (rows.length === 0) rows = await ask(`arid:${artistId}`);
+  /** ⑦ GET MB/recording: the recordings that fit a question, in no useful order: at most 100 of them, and how many there are in all. */
+  async function recordingsFor(query: string, call: Call): Promise<{ recordings: ArtistRecording[]; total: number }> {
+    const answer = await upstream.request(`${MB}/recording?fmt=json&limit=100&query=${encodeURIComponent(query)}`, call);
+    if (!isRecord(answer)) throw bad('recording search is not an object');
+    const rows = array(answer.recordings, 'recordings');
     const found: ArtistRecording[] = [];
     for (const row of rows) {
       if (!isRecord(row) || !isId(row.id)) continue;
@@ -257,10 +254,16 @@ export function createSources(upstream: Upstream) {
       }
       if (title && credit.trim() && artists.length > 0) found.push({ id: row.id, title, artist: credit.trim(), artists });
     }
-    return found;
+    return { recordings: found, total: Number(answer.count) || rows.length };
   }
 
-  return { searchRecordings, similarRecordings, similarArtists, recordingMetadata, popularity, searchArtists, artistRecordings };
+  /** ⑦ for the official studio releases of one artist; all of its recordings when there are none. */
+  async function artistRecordings(artistId: string, call: Call): Promise<ArtistRecording[]> {
+    const strict = await recordingsFor(`arid:${artistId} AND status:official AND primarytype:(album OR single OR ep) AND NOT secondarytype:(live OR remix OR compilation)`, call);
+    return strict.total > 0 ? strict.recordings : (await recordingsFor(`arid:${artistId}`, call)).recordings;
+  }
+
+  return { searchRecordings, similarRecordings, similarArtists, recordingMetadata, popularity, searchArtists, artistRecordings, recordingsFor };
 }
 
 export type Sources = ReturnType<typeof createSources>;

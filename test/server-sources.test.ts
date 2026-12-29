@@ -86,7 +86,8 @@ describe('sources with real answers', () => {
     const t = sourcesAnswering(fixture.response);
     const found = await t.clock.until(t.sources.popularity(ids, call));
     expect([...found.keys()].sort()).toEqual([...ids].sort());
-    expect([...found.values()].every((count) => count === null || count >= 0)).toBe(true);
+    expect([...found.values()].flatMap(({ listens, listeners }) => [listens, listeners]).every((count) => count === null || count >= 0)).toBe(true);
+    expect([...found.values()].some(({ listeners }) => listeners !== null && listeners > 0)).toBe(true);
     expect(await t.sources.popularity([], call)).toEqual(new Map());
     expect(t.calls).toHaveLength(1);
   });

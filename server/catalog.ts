@@ -1,6 +1,6 @@
 // "Use what is stored, fetch what is not" (design doc 5.2). The only place that mixes the store and the services.
 import { plainTitle, regionOf } from '../scripts/select.mjs';
-import { METADATA_BATCH, POPULARITY_BATCH, PREPARED_LISTS, TTL } from './config.ts';
+import { ARTIST_PAGE, ARTIST_PART, METADATA_BATCH, POPULARITY_BATCH, PREPARED_LISTS, TTL } from './config.ts';
 import { createStats } from './cache.ts';
 import type { CacheArea, CacheStats } from './cache.ts';
 import { genresFromTags } from './db.ts';
@@ -27,9 +27,16 @@ export interface Catalog {
   /** ④ for the songs that are not stored (or too old), 100 at a time. */
   loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal): Promise<void>;
   /** ⑤ for the songs without a listen count (or too old), 1000 at a time. */
-  loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal): Promise<void>;
-  /** ⑦ + ⑤: the most listened songs of an artist, one per title. */
-  topSongs(artistId: string, count: number, priority: Priority, signal?: AbortSignal): Promise<string[]>;
+  /** listeners: also for songs whose listens are known, but not by how many people. */
+  loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal, listeners?: boolean): Promise<void>;
+  /** ⑦ + ⑤: the most listened songs of an artist, one per title. byListeners: those that most people know first (fameOf). */
+  topSongs(artistId: string, count: number, priority: Priority, signal?: AbortSignal, byListeners?: boolean): Promise<string[]>;
+  /**
+   * For an artist that somebody looks for. topSongs knows 100 recordings that are on no compilation, so it misses the hits, which are on
+   * "best of" albums. This brings those (one request; the promise waits for it and never fails), then all recordings of the artist and
+   * their listens in the background. Does nothing when they are there.
+   */
+  completeArtist(artistId: string): Promise<void>;
   /** ③ Similar artists, most similar first. */
   similarArtists(artistId: string, priority: Priority, signal?: AbortSignal): Promise<string[]>;
 
@@ -131,6 +138,16 @@ function createBatchLoader(size: number, fetchBatch: (batch: string[], priority:
     return failure;
   }
   return { run, busy: (id: string) => jobs.has(id) };
+}
+
+/**
+ * How well known these songs are, to put them in order: by how many people listened to them, not how often. A few very busy fans make a side track
+ * look bigger than a hit (BTS: "2.0" has more listens than Dynamite, and a third of its listeners). By listens while some are not known.
+ */
+export function fameOf(rows: readonly Pick<SongRow, 'listens' | 'listeners'>[]) {
+  // A song that was only just found has neither number yet: it says nothing against the others.
+  const known = rows.every((row) => row.listeners !== null || row.listens === null);
+  return (row: Pick<SongRow, 'listens' | 'listeners'>) => (known ? row.listeners : row.listens) ?? 0;
 }
 
 export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, smallSeeds = {}, artistNames = new Map(), model, ranking, stats = createStats() }: CatalogOptions): Catalog {
@@ -262,15 +279,16 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
 
   const listenLoader = createBatchLoader(POPULARITY_BATCH, async (batch, priority, signal, onLeave) => {
     const found = await sources.popularity(batch, { priority, signal, onLeave });
-    db.setListens(batch.map((id) => [id, found.get(id) ?? null] as const), now());
+    db.setListens(batch.map((id) => [id, found.get(id)?.listens ?? null, found.get(id)?.listeners ?? 0] as const), now());
   });
 
-  async function loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal) {
+  async function loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal, listeners = false) {
     const rows = db.getSongs([...new Set(ids)]);
     const known = new Map([...rows].filter(([, row]) => !row.meta_missing));
     const sorted = [...known.keys()].sort(byIdOrder);
+    const unknown = (row: SongRow) => row.listens_at === null || (listeners && row.listeners === null);
     const { now: wanted, later } = plan('listens', sorted, priority, known,
-      (row) => row!.listens_at === null || now() - row!.listens_at > TTL.listens, (row) => row!.listens_at === null, POPULARITY_BATCH);
+      (row) => unknown(row!) || now() - row!.listens_at! > TTL.listens, (row) => unknown(row!), POPULARITY_BATCH);
     if (later.length > 0) refreshInBackground('listens', `listens:${later.join()}`, () => listenLoader.run(later, 'background'));
     if (wanted.length === 0) return;
     let failure = await listenLoader.run(wanted, priority, signal);
@@ -299,7 +317,61 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     db.setTopAt(artistId, now());
   }
 
-  async function topSongs(artistId: string, count: number, priority: Priority, signal?: AbortSignal) {
+  /** ⑦ with a question of our own: one request, the songs are stored. Returns how many recordings fit the question (at most ARTIST_PAGE come). */
+  async function fetchRecordings(query: string, priority: Priority): Promise<number> {
+    const { recordings, total } = await sources.recordingsFor(query, { priority });
+    db.addNamedSongs(recordings);
+    return total;
+  }
+
+  /**
+   * A list that is too long for one request, in parts by the first digit of the recording ids, which are random. Not by offset: the
+   * recordings of an artist all fit equally well, so their order differs from request to request and a page misses some.
+   */
+  function partsOf(total: number): string[] {
+    if (total <= ARTIST_PAGE) return [];
+    let parts = 2;
+    while (parts < 16 && total / parts > ARTIST_PART) parts *= 2;
+    const size = 16 / parts;
+    return Array.from({ length: parts }, (_, i) => Array.from({ length: size }, (_, k) => `${(i * size + k).toString(16)}*`).join(' OR '));
+  }
+
+  /** The artists whose best known songs are on their way. */
+  const hitsComing = new Map<string, Promise<void>>();
+
+  function completeArtist(artistId: string): Promise<void> {
+    const known = db.getArtistParts(artistId);
+    const fresh = known !== undefined && now() - known.at < TTL.top;
+    if (fresh && known.total !== null && known.next >= partsOf(known.total).length) return Promise.resolve();
+    const coming = hitsComing.get(artistId);
+    if (coming) return coming;
+    const hits = fresh ? Promise.resolve() : fetchRecordings(`arid:${artistId} AND status:official AND secondarytype:compilation`, 'user')
+      .then(() => { db.setArtistParts(artistId, now(), 0, null); });
+    const settled = hits.catch(() => {}).finally(() => hitsComing.delete(artistId));
+    hitsComing.set(artistId, settled);
+    refreshInBackground('artistSongs', `all:${artistId}`, async () => {
+      await hits;
+      const at = db.getArtistParts(artistId)?.at ?? now();
+      try {
+        // Without the filters: a well-known song may only be on a release that is not official.
+        let total = fresh ? known.total : null;
+        if (total === null) {
+          total = await fetchRecordings(`arid:${artistId}`, 'background');
+          db.setArtistParts(artistId, at, 0, total);
+        }
+        const parts = partsOf(total);
+        for (let i = fresh ? known.next : 0; i < parts.length; i++) {
+          await fetchRecordings(`arid:${artistId} AND rid:(${parts[i]})`, 'background');
+          db.setArtistParts(artistId, at, i + 1, total);
+        }
+      } finally {
+        await loadListens(db.songsOfArtist(artistId).map((row) => row.id), 'background', undefined, true);
+      }
+    });
+    return settled;
+  }
+
+  async function topSongs(artistId: string, count: number, priority: Priority, signal?: AbortSignal, byListeners = false) {
     const artist = db.getArtists([artistId]).get(artistId);
     const fresh = artist?.top_at != null && now() - artist.top_at < TTL.top;
     let rows = bestPerTitle(db.songsOfArtist(artistId));
@@ -318,11 +390,15 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     if (rows.length > 0) {
       try {
         // All songs, not only one per title: the title that wins is the one that was listened to most.
-        await loadListens(db.songsOfArtist(artistId).map((row) => row.id), priority, signal);
+        await loadListens(db.songsOfArtist(artistId).map((row) => row.id), priority, signal, byListeners);
       } catch (error) {
         if (signal?.aborted) throw error;
       }
       rows = bestPerTitle(db.songsOfArtist(artistId));
+    }
+    if (byListeners) {
+      const fame = fameOf(rows);
+      rows.sort((a, b) => fame(b) - fame(a) || (b.listens ?? 0) - (a.listens ?? 0) || byIdOrder(a.id, b.id));
     }
     return rows.slice(0, count).map((row) => row.id);
   }
@@ -352,6 +428,6 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     }
   }
 
-  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, model, ranking, stats };
+  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, completeArtist, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, model, ranking, stats };
 }
 

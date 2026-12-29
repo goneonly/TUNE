@@ -2,7 +2,7 @@
 // a malformed answer is an error too, never a crash further down.
 import { checkHint } from './place.ts';
 import type { CoListen, Evidence, GenreId, GenreSongs, Prior, Relation, Song, Taste } from '../core/index.ts';
-import { EVIDENCE_KEYS, GENRES, RECAP_KINDS, RECAP_SIZE, RELATION_KINDS } from '../core/index.ts';
+import { cleanSmall, EVIDENCE_KEYS, GENRES, RECAP_KINDS, RECAP_SIZE, RELATION_KINDS } from '../core/index.ts';
 import type {
   Api, ApiError, ArtistBrief, ArtistsResponse, PoolRequest, PoolResponse, SearchMode, SearchResponse, SongBrief,
 } from './types.ts';
@@ -91,8 +91,8 @@ function searchResponse(value: unknown): SearchResponse {
 }
 
 function artistsResponse(value: unknown): ArtistsResponse {
-  if (!isObject(value) || !isList(value.artists, isArtistBrief)) throw bad();
-  return { artists: value.artists };
+  if (!isObject(value) || !isList(value.artists, isArtistBrief) || !(value.fitting === undefined || isCount(value.fitting))) throw bad();
+  return { artists: value.artists, ...(value.fitting !== undefined ? { fitting: value.fitting } : {}) };
 }
 
 function songList(value: unknown): SongBrief[] {
@@ -252,10 +252,11 @@ export function createApiClient(
       if (mode !== 'local' && !asksServices(query)) return Promise.resolve({ songs: [], artists: [] });
       return call(`/api/search?q=${encodeURIComponent(query)}&mode=${mode}`, { method: 'GET' }, signal, searchResponse);
     },
-    artists(genres: Taste['genres'], signal) {
+    artists(genres: Taste['genres'], signal, small = []) {
       const chosen = (Object.entries(genres) as [GenreId, number][]).filter(([id, strength]) => GENRES.some((g) => g.id === id) && (strength === 1 || strength === 2));
       const list = chosen.map(([id, strength]) => `${id}:${strength}`).join(',');
-      return call(`/api/artists?${list ? `genres=${encodeURIComponent(list)}&` : ''}limit=${ARTIST_LIMIT}`, { method: 'GET' }, signal, artistsResponse);
+      const below = cleanSmall(small, (big) => chosen.some(([id]) => id === big)).join(',');
+      return call(`/api/artists?${list ? `genres=${encodeURIComponent(list)}&` : ''}${below ? `small=${encodeURIComponent(below)}&` : ''}limit=${ARTIST_LIMIT}`, { method: 'GET' }, signal, artistsResponse);
     },
     artistSongs(id, signal) {
       return call(`/api/artists/${encodeURIComponent(id)}/songs`, { method: 'GET' }, signal, songList);
