@@ -1,7 +1,7 @@
 # 노래 벡터 학습 (ml/)
 
 여러 사람의 들은 기록으로 "비슷한 노래"를 배운다. 규칙은 [contract.md](../docs/impl/dl/contract.md)에 있다.
-앱은 이 폴더를 쓰지 않는다. 받은 자료와 결과(`ml/data/`)는 git에 올리지 않는다.
+앱은 이 폴더 대신 여기서 만든 `server/data/taste-model.bin`을 읽는다([앱에 넣기](../docs/impl/dl/in-app.md)). 받은 자료와 결과(`ml/data/`)는 git에 올리지 않는다.
 
 ## 준비물
 
@@ -21,8 +21,11 @@
 | 4 | `python3 ml/train.py --quick` | 짧게 시험해 본다 | 약 1분 |
 | 5 | `python3 ml/train.py --seeds 1 2 3` | 정한 설정으로 세 번 학습한다 | 약 13분 |
 | 6 | `python3 ml/check.py` | 벡터까지 모두 확인하고 가까운 노래를 보여 준다 | 1분 안 |
+| 7 | `node ml/export.ts` | 앱이 읽는 모델 파일을 만든다 | 몇 초 |
 
 설정을 다시 고르려면 `python3 ml/train.py --search`(약 25분)를 실행하고, 가장 좋은 값을 `train.py`의 `CHOSEN`에 적는다. `val` 문제만 쓴다. `test`는 보지 않는다.
+
+후보 찾기 비교(`eval/candidates.ts`)와 새 사람 고르기(`newcomers.py`, 조각 4개 1.75GB 더 필요)는 [candidates.md](../docs/impl/dl/candidates.md)에 있다.
 
 ## 폴더
 

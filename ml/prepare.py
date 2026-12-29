@@ -90,10 +90,10 @@ def sample_info(archive: str | None) -> dict:
 
 # ---- Listens
 
-def load(pieces: int):
-    """Every listen with a recording id, each person in one run and in the order of time: person, time, recording code; and the id of each code."""
+def load(pieces):
+    """`pieces`: how many from the first, or their numbers. Every listen with a recording id, each person in one run and in the order of time: person, time, recording code; and the id of each code."""
     parts, dictionaries, people, total, twice = [], [], [], 0, 0
-    for n in range(pieces):
+    for n in range(pieces) if isinstance(pieces, int) else pieces:
         file = pq.ParquetFile(RAW / f'{n}.parquet', read_dictionary=['recording_mbid'])
         column = file.read(columns=['recording_mbid']).unify_dictionaries()['recording_mbid']
         dictionaries.append(column.chunk(0).dictionary)
