@@ -8,8 +8,8 @@ import type { Db, RawTag, SongInfo, SongRow } from './db.ts';
 import { createSources } from './sources.ts';
 import type { ArtistNames } from './same-artist.ts';
 import type { RecordingMetadata, SimilarRow, Sources } from './sources.ts';
-import { isAbort, UpstreamError } from './upstream.ts';
-import type { Priority, Upstream } from './upstream.ts';
+import { isAbort, isEarly, RANK, UpstreamError } from './upstream.ts';
+import type { Early, Priority, Upstream } from './upstream.ts';
 
 export interface SimilarEntry { id: string; score: number }
 
@@ -31,8 +31,9 @@ export interface Catalog {
   /** ③ Similar artists, most similar first. */
   similarArtists(artistId: string, priority: Priority, signal?: AbortSignal): Promise<string[]>;
 
-  /** How many requests of the priority 'ahead' may still go out. pool.ts sets it for every round of work ahead; none without it. */
+  /** How many requests of the priorities 'ahead' and 'likely' may still go out. pool.ts sets it for every round; none without it. */
   ahead: { left: number };
+  likely: { left: number };
 
   /** The rest of the server reads and writes the same store and calls the same services. */
   db: Db;
@@ -92,26 +93,29 @@ const aborted = () => new DOMException('aborted', 'AbortError');
 
 /**
  * Batched requests for many ids (④ and ⑤) where one id is never asked for twice at the same time: an id that is
- * already on its way is waited for instead. A user request does not wait for another kind (that one may sit
- * behind other requests); it asks itself.
+ * already on its way is waited for instead. What is urgent does not wait for a request of a lower kind that still
+ * stands in the line (that one may sit behind other requests); it asks itself.
  */
-function createBatchLoader(size: number, fetchBatch: (batch: string[], priority: Priority, signal?: AbortSignal) => Promise<void>) {
-  const jobs = new Map<string, { done: Promise<void>; priority: Priority }>();
+function createBatchLoader(size: number, fetchBatch: (batch: string[], priority: Priority, signal: AbortSignal | undefined, onLeave: () => void) => Promise<void>) {
+  interface Job { done: Promise<void>; priority: Priority; left: boolean }
+  const jobs = new Map<string, Job>();
+  const urgent = (priority: Priority) => priority === 'user' || priority === 'likely';
   /** Resolves with the first failure of this caller's own batches, or undefined. */
   async function run(ids: readonly string[], priority: Priority, signal?: AbortSignal, join = true): Promise<unknown> {
     const joined: Promise<void>[] = [];
     const own: string[] = [];
     for (const id of ids) {
       const job = join ? jobs.get(id) : undefined;
-      if (job && (priority !== 'user' || job.priority === 'user')) joined.push(job.done);
+      if (job && (!urgent(priority) || job.left || RANK[job.priority] <= RANK[priority])) joined.push(job.done);
       else own.push(id);
     }
     let failure: unknown;
     const work: Promise<void>[] = [];
     for (let i = 0; i < own.length; i += size) {
       const batch = own.slice(i, i + size);
-      const request = signal?.aborted ? Promise.reject(aborted()) : fetchBatch(batch, priority, signal);
-      const job = { done: request.then(() => {}, () => {}), priority };
+      let left = false;
+      const request = signal?.aborted ? Promise.reject(aborted()) : fetchBatch(batch, priority, signal, () => { left = true; });
+      const job: Job = { done: request.then(() => {}, () => {}), priority, get left() { return left; } };
       for (const id of batch) jobs.set(id, job);
       void job.done.then(() => { for (const id of batch) if (jobs.get(id) === job) jobs.delete(id); });
       work.push(request.catch((error: unknown) => { failure ??= error; }));
@@ -124,10 +128,11 @@ function createBatchLoader(size: number, fetchBatch: (batch: string[], priority:
 
 export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, smallSeeds = {}, artistNames = new Map(), stats = createStats() }: CatalogOptions): Catalog {
   const ahead = { left: 0 };
+  const likely = { left: 0 };
   const sources = createSources({
     ...upstream,
     request(url, options) {
-      if (options.priority === 'ahead' && ahead.left-- <= 0) return Promise.reject(new UpstreamError('busy', 'busy: enough work ahead'));
+      if (isEarly(options.priority) && (options.priority === 'ahead' ? ahead : likely).left-- <= 0) return Promise.reject(new UpstreamError('busy', 'busy: enough work ahead'));
       return upstream.request(url, options);
     },
   });
@@ -149,12 +154,12 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
   const ready = new Map<string, { rows: SimilarRow[]; at: number }>();
   const entriesOf = (rows: readonly SimilarRow[]) => rows.map(({ id, score }) => ({ id, score }));
 
-  async function similarAhead(id: string, signal?: AbortSignal) {
+  async function similarAhead(id: string, priority: Early, signal?: AbortSignal) {
     const stored = cachedSimilar(id);
     if (stored) return stored;
     const known = ready.get(id);
     if (known) return entriesOf(known.rows);
-    const rows = await sources.similarRecordings(id, { priority: 'ahead', signal });
+    const rows = await sources.similarRecordings(id, { priority, signal });
     if (!db.getListState(id)) {
       db.addNamedSongs(rows.flatMap((row) => (row.title && row.artist ? [{ id: row.id, title: row.title, artist: row.artist }] : [])));
       ready.set(id, { rows, at: now() });
@@ -164,7 +169,7 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
   }
 
   async function similar(id: string, priority: Priority, signal?: AbortSignal) {
-    if (priority === 'ahead') return similarAhead(id, signal);
+    if (isEarly(priority)) return similarAhead(id, priority, signal);
     const laid = ready.get(id);
     if (laid) {
       ready.delete(id);
@@ -205,8 +210,8 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
   const mustWait = (row: SongRow | undefined) =>
     !row || row.meta_at === null || row.meta_missing === 1 || (row.album === null && row.cover_release === null && row.release_group === null);
 
-  const songLoader = createBatchLoader(METADATA_BATCH, async (batch, priority, signal) => {
-    const found = await sources.recordingMetadata(batch, { priority, signal });
+  const songLoader = createBatchLoader(METADATA_BATCH, async (batch, priority, signal, onLeave) => {
+    const found = await sources.recordingMetadata(batch, { priority, signal, onLeave });
     const at = now();
     const absent: string[] = [];
     for (const [id, meta] of found) {
@@ -230,7 +235,7 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     // Old songs that fit in the batches that are sent anyway go along for free.
     const room = first.length === 0 ? 0 : Math.ceil(first.length / batch) * batch - first.length;
     // Work ahead renews nothing: that is for when somebody really asks.
-    return { now: [...first, ...later.slice(0, room)], later: priority === 'ahead' ? [] : later.slice(room) };
+    return { now: [...first, ...later.slice(0, room)], later: isEarly(priority) ? [] : later.slice(room) };
   }
 
   async function loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal) {
@@ -248,8 +253,8 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     if (left().length > 0) throw failure;
   }
 
-  const listenLoader = createBatchLoader(POPULARITY_BATCH, async (batch, priority, signal) => {
-    const found = await sources.popularity(batch, { priority, signal });
+  const listenLoader = createBatchLoader(POPULARITY_BATCH, async (batch, priority, signal, onLeave) => {
+    const found = await sources.popularity(batch, { priority, signal, onLeave });
     db.setListens(batch.map((id) => [id, found.get(id) ?? null] as const), now());
   });
 
@@ -293,7 +298,7 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     let rows = bestPerTitle(db.songsOfArtist(artistId));
     if (rows.length >= count) {
       if (priority === 'user') (fresh ? stats.hit : stats.stale)('artistSongs');
-      if (!fresh && priority !== 'ahead') refreshInBackground('artistSongs', `top:${artistId}`, () => fetchArtistSongs(artistId, 'background'));
+      if (!fresh && !isEarly(priority)) refreshInBackground('artistSongs', `top:${artistId}`, () => fetchArtistSongs(artistId, 'background'));
     } else if (!fresh) {
       if (priority === 'user') stats.miss('artistSongs');
       try {
@@ -321,7 +326,7 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
       if (priority === 'user') stats.hit('similarArtists');
       return stored.ids;
     }
-    if (stored.at !== null && priority === 'ahead') return stored.ids;
+    if (stored.at !== null && isEarly(priority)) return stored.ids;
     if (stored.at !== null && priority === 'user') {
       stats.stale('similarArtists');
       refreshInBackground('similarArtists', `artists:${artistId}`, async () => {
@@ -340,6 +345,6 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     }
   }
 
-  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, ahead, db, sources, now, genreSeeds, smallSeeds, artistNames, stats };
+  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, stats };
 }
 

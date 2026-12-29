@@ -232,7 +232,7 @@ export function createApiClient(
         if (response.status >= 500) throw new ClientError('server', MESSAGES.server);
         throw new ClientError('request', MESSAGES.request);
       }
-      // 202 for /api/warm has no body.
+      // 202 for /api/warm and /api/likely has no body.
       if (!isJson && !(init.empty && text.trim() === '')) throw bad();
       return check(body);
     } finally {
@@ -262,6 +262,10 @@ export function createApiClient(
     warm(artists) {
       if (!artists.length) return;
       call('/api/warm', { method: 'POST', body: { artists }, empty: true }, undefined, () => null).catch(() => {});
+    },
+    likely(song) {
+      if (!ID_PATTERN.test(song)) return;
+      call('/api/likely', { method: 'POST', body: { song }, empty: true }, undefined, () => null).catch(() => {});
     },
     pool(request: PoolRequest, signal) {
       return call('/api/pool', { method: 'POST', body: request }, signal, poolResponse);

@@ -55,7 +55,7 @@ export function visitorOf(req: Pick<IncomingMessage, 'headers' | 'socket'>): str
   return groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':');
 }
 
-export type Kind = 'look' | 'ask' | 'pool' | 'connect' | 'recap' | 'cover';
+export type Kind = 'look' | 'ask' | 'pool' | 'likely' | 'connect' | 'recap' | 'cover';
 /**
  * Requests of one visitor: so many at once (`burst`), and so many a minute in the long run. A class behind one school
  * address shares them, so they are far above what one person does; they stop a script, not a quick hand. The outside services are kept safe by the line in upstream.ts, not by these.
@@ -64,6 +64,7 @@ export const VISITOR_LIMITS: Readonly<Record<Kind, { burst: number; perMinute: n
   look: { burst: 120, perMinute: 300 }, // answered from the store: typing, artists at sign-up
   ask: { burst: 120, perMinute: 240 }, // may ask an outside service
   pool: { burst: 60, perMinute: 180 },
+  likely: { burst: 20, perMinute: 30 }, // up to LIKELY_REQUESTS questions each
   connect: { burst: 10, perMinute: 10 },
   recap: { burst: 60, perMinute: 120 }, // the screen asks once a second while it waits
   cover: { burst: 600, perMinute: 1200 },
@@ -101,6 +102,34 @@ export function createLimiter(now: () => number = Date.now): Limiter {
         buckets.delete(key);
       }
       return 0;
+    },
+  };
+}
+
+/** Work for what somebody may press next is done only while nobody else has asked for anything for this long. */
+export const ALONE_MS = 10_000;
+
+export interface Company {
+  /** This visitor asks for something that may need an outside service. True when it is another one than the last time. */
+  came(visitor: string): boolean;
+  /** Nobody but this visitor has asked for ALONE_MS. */
+  alone(visitor: string): boolean;
+}
+
+/** Who asked last, and who last before them: in memory, two addresses at most, like the limiter for counting only. */
+export function createCompany(now: () => number = Date.now): Company {
+  let last: { visitor: string; at: number } | undefined;
+  let before: { visitor: string; at: number } | undefined;
+  return {
+    came(visitor) {
+      const other = last !== undefined && last.visitor !== visitor;
+      if (other) before = last;
+      last = { visitor, at: now() };
+      return other;
+    },
+    alone(visitor) {
+      const other = last?.visitor === visitor ? before : last;
+      return !other || now() - other.at >= ALONE_MS;
     },
   };
 }
