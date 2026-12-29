@@ -195,6 +195,14 @@ describe('routes', () => {
     expect((await post('/api/pool', { taste: { ...GOOD_TASTE, artists: twelve }, history: [sid(1)] })).status).toBe(200);
   });
 
+  it('takes one song id that will probably be pressed, and nothing else', async () => {
+    expect((await post('/api/likely', { song: sid(1) })).status).toBe(202);
+    expect((await post('/api/likely', { song: 'x' })).json.error.code).toBe('bad_id');
+    expect((await post('/api/likely', {})).status).toBe(400);
+    expect((await post('/api/likely', { song: sid(1), history: [] })).json.error.code).toBe('unknown_field');
+    expect((await call(port, { path: '/api/likely' })).status).toBe(405);
+  });
+
   it('refuses a body that is not JSON, has the wrong type, or is too big', async () => {
     expect((await post('/api/pool', 'not json')).json.error.code).toBe('bad_json');
     expect((await post('/api/pool', { taste: GOOD_TASTE, history: [] }, { 'Content-Type': 'text/plain' })).status).toBe(415);
@@ -209,7 +217,7 @@ describe('routes', () => {
     const empty = setup({ auto: true });
     empty.world.down = true;
     // a catalog with nothing stored and every service down: same wiring, new server
-    const api = createApi({ catalog: empty.catalog, search: createSearch(empty.catalog), pool: { build: async () => { const { NoSongsError } = await import('../server/pool.ts'); throw new NoSongsError(); } } });
+    const api = createApi({ catalog: empty.catalog, search: createSearch(empty.catalog), pool: { expect: async () => {}, expectNothing: () => {}, build: async () => { const { NoSongsError } = await import('../server/pool.ts'); throw new NoSongsError(); } } });
     const other = http.createServer((req, res) => void api(req, res));
     await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
     const reply = await call((other.address() as AddressInfo).port, {

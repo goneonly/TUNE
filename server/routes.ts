@@ -9,8 +9,8 @@ import type { ApiErrorBody, NamedTrack, PoolRequest, RecapPeriod, SearchMode } f
 import type { CacheKeeper } from './cache.ts';
 import type { Catalog } from './catalog.ts';
 import { MAX_BODY_BYTES, MAX_QUERY_LENGTH, POOL_DEADLINE_MS } from './config.ts';
-import { createLimiter, HOME, SITE_HEADERS, visitorOf } from './deploy.ts';
-import type { Kind, Limiter, Site } from './deploy.ts';
+import { createCompany, createLimiter, HOME, SITE_HEADERS, visitorOf } from './deploy.ts';
+import type { Company, Kind, Limiter, Site } from './deploy.ts';
 import { NoSongsError } from './pool.ts';
 import type { PoolService } from './pool.ts';
 import { COVER_SIZES } from './covers.ts';
@@ -50,6 +50,7 @@ export function kindOf(path: string, mode: string | null): Kind | undefined {
   if (path === '/api/search') return mode === 'songs' || mode === 'artists' ? 'ask' : 'look';
   if (path === '/api/artists') return 'look';
   if (path === '/api/pool') return 'pool';
+  if (path === '/api/likely') return 'likely';
   if (path.startsWith('/api/cover/')) return 'cover';
   if (path.startsWith('/api/connect/')) return path.endsWith('/recap') ? 'recap' : 'connect';
   return 'ask';
@@ -147,10 +148,10 @@ function parseGenreQuery(value: string | null): Taste['genres'] {
 
 export interface Services {
   catalog: Catalog; search: SearchService; pool: PoolService; preview?: PreviewService; covers?: CoverService; cache?: CacheKeeper;
-  connect?: ConnectService; recaps?: RecapService; site?: Site; limiter?: Limiter;
+  connect?: ConnectService; recaps?: RecapService; site?: Site; limiter?: Limiter; company?: Company;
 }
 
-export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps, site = HOME, limiter = createLimiter() }: Services) {
+export function createApi({ catalog, search, pool, preview, covers, cache, connect, recaps, site = HOME, limiter = createLimiter(), company = createCompany() }: Services) {
   /** The connections of a platform are for this computer only, or for everybody when the server is on the internet. */
   const mayConnect = (req: IncomingMessage) => site.open || isLocalAddress(req.socket?.remoteAddress);
   function send(res: ServerResponse, status: number, body?: unknown) {
@@ -204,6 +205,7 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
         res.setHeader('Retry-After', String(wait));
         throw new HttpError(429, 'too_many', '요청이 너무 많아요. 잠시 뒤에 다시 시도해 주세요.');
       }
+      if (kind && kind !== 'look' && kind !== 'cover' && kind !== 'likely' && company.came(visitorOf(req))) pool.expectNothing();
     }
     if (path === '/api/search') {
       need('GET');
@@ -346,6 +348,15 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
       if (!Array.isArray(artists) || artists.length > MAX_ARTISTS) throw bad('too_many_artists', `가수는 ${MAX_ARTISTS}팀까지 보낼 수 있어요.`);
       if (!artists.every(isId)) throw bad('bad_id', '가수 번호가 올바르지 않아요.');
       for (const id of new Set(artists as string[])) catalog.topSongs(id, 10, 'background').catch(() => {});
+      return send(res, 202);
+    }
+    if (path === '/api/likely') {
+      need('POST');
+      const body = await readJson(req);
+      if (!isRecord(body)) throw bad('bad_body', '요청 형식이 올바르지 않아요.');
+      onlyKeys(body, ['song'], '요청');
+      if (!isId(body.song)) throw bad('bad_id', '노래 번호가 올바르지 않아요.');
+      if (!site.open || company.alone(visitorOf(req))) void pool.expect(body.song);
       return send(res, 202);
     }
     if (path === '/api/pool') {

@@ -11,11 +11,13 @@ import type { Catalog, SimilarEntry } from './catalog.ts';
 import { coverKnown } from './covers.ts';
 import { buildRelations, orderSimilarArtists, parseGenreList, parsePerformers, startGenres, withAlbumTags } from './evidence.ts';
 import type { SongRow, StoredTags } from './db.ts';
+import { isEarly } from './upstream.ts';
+import type { Early } from './upstream.ts';
 import { artistKeys } from './same-artist.ts';
 import { spreadArtists } from './small-seeds.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 import {
-  AHEAD_FIRST, AHEAD_REQUESTS, AHEAD_SONGS, BACKGROUND_LISTS, BRIDGE_ARTISTS, BRIDGE_PERFORMERS, BRIDGE_WEIGHT, DECAY, EXPAND, EXPAND_PHASE_MS, EXPAND_SYNC, EXPAND_WEIGHT, HISTORY_IN_POOL, HISTORY_SEEDS,
+  AHEAD_FIRST, AHEAD_REQUESTS, AHEAD_SONGS, BACKGROUND_LISTS, BRIDGE_ARTISTS, BRIDGE_PERFORMERS, BRIDGE_WEIGHT, DECAY, EXPAND, EXPAND_PHASE_MS, EXPAND_SYNC, EXPAND_WEIGHT, HISTORY_IN_POOL, HISTORY_SEEDS, LIKELY_REQUESTS, METADATA_BATCH,
   NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE, SEARCH_PHASE_MS, SEEDS_BESIDE_SMALL, SEEDS_PER_GENRE, SMALL_FILL, SMALL_SEEDS, SMALL_SEEDS_KEPT, SONGS_PER_LIKED_ARTIST, SYNC_LISTS, TTL, UNKNOWN_LISTENS,
 } from './config.ts';
 
@@ -25,6 +27,13 @@ export class NoSongsError extends Error {
 
 export interface PoolService {
   build(request: PoolRequest, deadline: AbortSignal): Promise<PoolResponse>;
+  /**
+   * Somebody will probably press this song next (a search result): what a pool with it needs is asked for now. It is told only the song;
+   * while the work after the last answer still goes on, the song is taken to come after what that answer was for. A newer song takes its place, and any pool that is asked for ends it. Resolves when it is over.
+   */
+  expect(id: string): Promise<void>;
+  /** Ends that. */
+  expectNothing(): void;
 }
 
 const byWeightThenId = (a: [string, number], b: [string, number]) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
@@ -50,6 +59,10 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
   let after: AbortController | undefined;
   /** People who wait for a pool right now. */
   let waiting = 0;
+  /** What the last answer was for, only as long as the work after it goes on; then it is forgotten. */
+  let around: PoolRequest | undefined;
+  /** The song that is probably pressed next. */
+  let guess: { id: string; stop: AbortController; over: Promise<void> } | undefined;
 
   /** The stored tags of a row, or null. */
   const tagsOf = (row: SongRow | undefined): StoredTags | null => {
@@ -69,6 +82,8 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
   async function build(request: PoolRequest, deadline: AbortSignal): Promise<PoolResponse> {
     // A new pool replaces whatever the last one had not yet sent.
     after?.abort();
+    guess?.stop.abort();
+    around = undefined;
     const mine = new AbortController();
     after = mine;
     waiting++;
@@ -76,14 +91,30 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
       const { response, later } = await gather(request, deadline, 'user');
       // Once the answer is on its way: first what the next press will need, then, in the background, the lists we could not wait for.
       setImmediate(async () => {
+        if (!mine.signal.aborted) around = request;
         const rest = () => Promise.all(later.map((id) => (mine.signal.aborted || isFresh(id) ? null : catalog.similar(id, 'background', mine.signal).catch(() => null))));
         if (waiting === 0 && !mine.signal.aborted) await prepare(request, response, later, rest, mine.signal).catch(() => {});
         else await rest();
+        if (around === request) around = undefined;
       });
       return response;
     } finally {
       waiting--;
     }
+  }
+
+  function expect(id: string): Promise<void> {
+    if (guess?.id === id && !guess.stop.signal.aborted) return guess.over;
+    // Who waits for a pool goes first; and only songs of the store count: those that were shown are in it.
+    if (waiting > 0 || !db.getSongs([id]).has(id)) return Promise.resolve();
+    guess?.stop.abort();
+    const stop = new AbortController();
+    catalog.likely.left = LIKELY_REQUESTS;
+    const mine = { id, stop, over: Promise.resolve() };
+    mine.over = gather(around ? { ...around, history: [...around.history, id].slice(-MAX_HISTORY) } : { taste: { genres: {}, artists: {}, eras: [] }, history: [id] }, stop.signal, 'likely')
+      .then(() => {}, () => {}).finally(() => { if (guess === mine) guess = undefined; });
+    guess = mine;
+    return mine.over;
   }
 
   const isFresh = (id: string) => {
@@ -110,16 +141,16 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
   }
 
   /** Everything a pool needs, asked for with this priority. later: lists worth having that nobody waits for. */
-  async function gather(request: PoolRequest, deadline: AbortSignal, priority: 'user' | 'ahead', coming: readonly string[] = []): Promise<{ response: PoolResponse; later: string[] }> {
+  async function gather(request: PoolRequest, deadline: AbortSignal, priority: 'user' | Early, coming: readonly string[] = []): Promise<{ response: PoolResponse; later: string[] }> {
     /** What a user asks for about artists is fetched to the end, also after the deadline. */
-    const aheadSignal = priority === 'ahead' ? deadline : undefined;
-    const phase = (ms: number) => (priority === 'ahead' ? deadline : AbortSignal.any([deadline, AbortSignal.timeout(ms)]));
+    const aheadSignal = isEarly(priority) ? deadline : undefined;
+    const phase = (ms: number) => (isEarly(priority) ? deadline : AbortSignal.any([deadline, AbortSignal.timeout(ms)]));
     /** The lists that work ahead asked for: they are not stored yet (catalog.ts). */
     const own = new Map<string, SimilarEntry[]>();
     const cached = (id: string) => catalog.cachedSimilar(id) ?? own.get(id) ?? null;
     const listFor = async (id: string) => {
       const list = await catalog.similar(id, priority, deadline);
-      if (priority === 'ahead') own.set(id, list);
+      if (isEarly(priority)) own.set(id, list);
       return list;
     };
     let degraded = false;
@@ -246,13 +277,18 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const missing = starts.filter(([id]) => !lists.has(id)).map(([id]) => id);
     const stale = starts.filter(([id]) => db.getListState(id) && !isFresh(id)).map(([id]) => id);
     for (const id of missing) if (listJobs.size < SYNC_LISTS) askList(id);
+    // The songs that must be in the pool are asked for at the same time, so that they are there even if no list comes. A guess has nobody
+    // to answer: for it they come along with the neighbours, because a request of their own would hold up the listens (the same service).
+    const loadForced = () => guard(catalog.loadSongs(forced, priority, deadline), undefined);
     await Promise.all([
-      guard(catalog.loadSongs(forced, priority, deadline), undefined),
+      priority === 'likely' ? undefined : loadForced(),
       ...[...listJobs].map(async ([id, job]) => {
         const list = await job;
         if (list) lists.set(id, list);
       }),
     ]);
+    // A song without a list needs its information now: its artists are the way on.
+    if (priority === 'likely' && starts.some(([id]) => lists.get(id)?.length === 0)) await loadForced();
     // The latest listened song without its own list is the one thing the recommendations cannot do without.
     if (heard[0] !== undefined && !lists.has(heard[0])) degraded = true;
     const handOverIds = missing.filter((id) => !listJobs.has(id)).concat(stale);
@@ -364,10 +400,6 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
       const rowsNow = db.getSongs(ranked.map((row) => row.id));
       return ranked.filter((row) => recommendable(rowsNow.get(row.id))).map((row) => row.id);
     })();
-    // The information of the best neighbours is asked for while the lists of the songs that widen the pool come in
-    // (two different services, so they do not wait for each other).
-    const prefetch = catalog.loadSongs(neighbours.slice(0, NEIGHBOURS_KEPT + 20), priority, deadline).catch(() => {});
-
     const startIds = new Set(weights.keys());
     const rowsNow = db.getSongs([...r.keys()]);
     const expand = [...r].filter(([id]) => !startIds.has(id) && recommendable(rowsNow.get(id)))
@@ -377,8 +409,28 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     const lacking = expand.filter(({ id }) => !cached(id));
     // Work ahead cannot know whether the lists that are coming in the background will be there by then: it covers both cases.
     const wanted = [...lacking.filter(({ id }) => coming.includes(id)), ...lacking.filter(({ id }) => !coming.includes(id)).slice(0, EXPAND_SYNC)];
+    /**
+     * While the last of these lists is still coming: information about the songs that the pool will have by what is known so far. It comes
+     * from another service, so that only few songs are left to ask for in the end.
+     */
+    let prefetch: Promise<void> | undefined;
+    const forecast = () => {
+      if (priority === 'ahead') return;
+      const guessed = new Map(r);
+      for (const { id: a, value: r0 } of expand) {
+        const list = cached(a);
+        if (list) for (const row of relative(a, list)) guessed.set(row.id, (guessed.get(row.id) ?? 0) + EXPAND_WEIGHT * r0 * row.value);
+      }
+      const ranked = [...guessed].map(([id, value]) => ({ id, value })).sort(byValueThenId).slice(0, 2 * POOL_SIZE).map(({ id }) => id);
+      const known = db.getSongs(ranked);
+      const likely = ranked.filter((id) => recommendable(known.get(id)) || known.get(id)?.meta_at == null).slice(0, POOL_SIZE);
+      void catalog.loadSongs(likely.filter((id) => known.get(id)?.meta_at == null).slice(0, METADATA_BATCH), priority, deadline).catch(() => {});
+    };
     if (wanted.length > 0) {
-      const fetching = Promise.all(wanted.map(({ id }) => listFor(id).catch(() => null)));
+      let still = wanted.length;
+      if (priority === 'ahead' || still > 2) prefetch = catalog.loadSongs([...forced, ...neighbours.slice(0, NEIGHBOURS_KEPT + 20)], priority, deadline).catch(() => {});
+      else if (still === 2) forecast();
+      const fetching = Promise.all(wanted.map(({ id }) => listFor(id).catch(() => null).then(() => { if (--still === 2) forecast(); })));
       await Promise.race([fetching, expandHit]);
     }
     const expandLists = new Map<string, SimilarEntry[]>();
@@ -622,7 +674,7 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     return { response, later };
   }
 
-  return { build };
+  return { build, expect, expectNothing: () => { guess?.stop.abort(); around = undefined; } };
 }
 
 export const buildPool = (request: PoolRequest, catalog: Catalog, deadline: AbortSignal) =>

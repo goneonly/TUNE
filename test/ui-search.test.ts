@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtistBrief, SongBrief } from '../src/api/types';
-import { asksServices, LOCAL_DELAY_MS, MORE_MS, REMOTE_DELAY_MS, SETTLE_MS, createSearch, SEARCH_TEXTS, type SearchOptions } from '../src/ui/search';
+import { asksServices, LOCAL_DELAY_MS, MORE_MS, REMOTE_DELAY_MS, REST_MS, SETTLE_MS, createSearch, SEARCH_TEXTS, type SearchOptions } from '../src/ui/search';
 import { abortError, artistId, fakeApi, flush, offline, songId, wait, type FakeApi } from './ui-stub';
 
 const song = (n: number, title = `노래 ${n}`, artist = '가수'): SongBrief => ({ id: songId(n), title, artist });
@@ -10,13 +10,15 @@ const artist = (n: number, name = `가수 ${n}`): ArtistBrief => ({ id: artistId
 let api: FakeApi;
 let picked: SongBrief[];
 let heard: SongBrief[];
+let likely: string[];
 let input: HTMLInputElement;
 
 function mount(noteFor: (id: string) => string = () => '', preview?: SearchOptions['preview']): void {
   document.body.innerHTML = '';
   picked = [];
   heard = [];
-  const el = createSearch({ api, noteFor, onPick: (s) => picked.push(s), onListen: (s) => heard.push(s), preview });
+  likely = [];
+  const el = createSearch({ api, noteFor, onPick: (s) => picked.push(s), onListen: (s) => heard.push(s), onLikely: (id) => likely.push(id), preview });
   document.body.append(el);
   input = el.querySelector('input')!;
   input.focus();
@@ -522,5 +524,57 @@ describe('a slow service', () => {
     await flush();
     expect(names()).toEqual(['노래 5']);
     expect(more().hidden).toBe(false);
+  });
+});
+
+describe('the song that is probably picked', () => {
+  const answer = (songs: SongBrief[], artists: ArtistBrief[] = []) => ({ songs, artists });
+  const over = (el: Element, pointerType = 'mouse') => el.dispatchEvent(Object.assign(new Event('pointerover', { bubbles: true }), { pointerType }));
+
+  it('is the first song once the services have named theirs, told once per search', async () => {
+    api.hold.add('search');
+    type('supernova');
+    await wait(500);
+    const open = (mode: string) => api.open('search').find((c) => c.args[1] === mode)!;
+    open('local').resolve(answer([song(1)]));
+    await flush();
+    expect(likely).toEqual([]);
+    open('songs').resolve(answer([song(2), song(1)]));
+    await flush();
+    open('artists').resolve(answer([]));
+    await flush();
+    expect(likely).toEqual([songId(2)]);
+  });
+
+  it('is nothing while an artist stands first', async () => {
+    api.handlers.search = () => answer([song(1)], [artist(1)]);
+    type('supernova');
+    await wait(500);
+    expect(rows()[0]!.textContent).toContain('가수 1');
+    expect(likely).toEqual([]);
+  });
+
+  it('is the one that the mouse or the arrow keys rest on, or that is pressed; not one they only pass', async () => {
+    api.handlers.search = () => answer([song(1), song(2), song(3)]);
+    type('supernova');
+    await wait(500);
+    likely = [];
+    over(rows()[1]!);
+    await wait(REST_MS - 1);
+    over(rows()[2]!);
+    await wait(REST_MS);
+    expect(likely).toEqual([songId(3)]);
+    over(rows()[0]!, 'touch');
+    await wait(REST_MS);
+    expect(likely).toHaveLength(1);
+    key('ArrowDown');
+    await wait(REST_MS);
+    expect(likely).toEqual([songId(3), songId(2)]);
+    rows()[0]!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(likely.at(-1)).toBe(songId(1));
+    over(rows()[1]!);
+    key('Escape');
+    await wait(1000);
+    expect(likely).toHaveLength(3);
   });
 });

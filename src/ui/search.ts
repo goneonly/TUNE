@@ -21,6 +21,8 @@ export const SETTLE_MS = 1500;
 const MAX_LATE = 4;
 /** So long the small line says that more is looked for. Slower answers are still taken. */
 export const MORE_MS = 8000;
+/** The mouse or the arrow keys rest on a row for this long: that song is probably meant. */
+export const REST_MS = 150;
 
 const SEARCHING = '찾고 있어요';
 /** Below rows that are there already. */
@@ -69,6 +71,8 @@ export interface SearchOptions {
   onPick: (song: SongBrief) => void;
   /** 들었어요 on a song row: it is recorded. */
   onListen: (song: SongBrief) => void;
+  /** This song will probably be picked: the first one of the complete results, or the one that the hand or the arrow keys rest on. */
+  onLikely?: (id: string) => void;
   /** The ▶ of a song row (preview.ts); without it there are none. */
   preview?: { button: () => HTMLButtonElement; assign: (button: HTMLButtonElement, song: SongBrief) => void };
 }
@@ -78,7 +82,7 @@ export interface SearchOptions {
  * An option may hold no buttons, so ▶ and 들었어요 stand beside it in the row, out of the Tab order and hidden from screen readers:
  * the page that the option opens has both.
  */
-export function createSearch({ api, noteFor, onPick, onListen, preview }: SearchOptions): HTMLElement {
+export function createSearch({ api, noteFor, onPick, onListen, onLikely, preview }: SearchOptions): HTMLElement {
   const input = h('input', {
     type: 'text', class: 'search-input', placeholder: '노래 제목이나 가수 검색', 'aria-label': '노래 제목이나 가수 검색',
     role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'search-list', 'aria-autocomplete': 'list', 'aria-describedby': 'search-how',
@@ -112,8 +116,19 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
   let quiet = false;
   let controller: AbortController | null = null;
   let timers: ReturnType<typeof setTimeout>[] = [];
+  let resting: ReturnType<typeof setTimeout> | undefined;
+  /** The first song of this query was named as the likely one. */
+  let guessed = false;
+
+  const likely = (row: Row | undefined) => { if (row?.kind === 'song') onLikely?.(row.id); };
+  function restOn(key: string | undefined): void {
+    clearTimeout(resting);
+    if (key) resting = setTimeout(() => likely(rows.find((row) => row.key === key)), REST_MS);
+  }
 
   function cancel(): void {
+    clearTimeout(resting);
+    guessed = false;
     controller?.abort();
     controller = null;
     timers.forEach(clearTimeout);
@@ -207,6 +222,11 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
     if (rows.length && !settling) {
       settling = true;
       timers.push(setTimeout(settle, SETTLE_MS));
+    }
+    // Before the services have named their songs the first row is often another song that only holds the words.
+    if (!guessed && !waiting.has('local') && !waiting.has('songs') && rows.length) {
+      guessed = true;
+      likely(rows[0]);
     }
     const busy = waiting.size > 0;
     const allFailed = failed.size === asked;
@@ -326,6 +346,7 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
       if (!rows.length) return;
       activeKey = rows[(Math.max(0, active()) + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]!.key;
       highlight();
+      restOn(activeKey);
     }
   });
   // Keep the focus in the field, or the list would close before the click arrives.
@@ -333,7 +354,14 @@ export function createSearch({ api, noteFor, onPick, onListen, preview }: Search
   const rowAt = (target: EventTarget | null) => [...list.children].indexOf((target as Element).closest('li')!);
   /** The row under the finger when it went down. The rows are reused: a late answer can put another song there before the click. */
   let pressed: string | null = null;
-  list.addEventListener('pointerdown', (e) => { pressed = rows[rowAt(e.target)]?.key ?? null; });
+  list.addEventListener('pointerdown', (e) => {
+    const row = rows[rowAt(e.target)];
+    pressed = row?.key ?? null;
+    clearTimeout(resting);
+    likely(row);
+  });
+  list.addEventListener('pointerover', (e) => { if (e.pointerType !== 'touch') restOn(rows[rowAt(e.target)]?.key); });
+  list.addEventListener('pointerleave', () => clearTimeout(resting));
   list.addEventListener('click', (e) => {
     const other = pressed !== null && rows[rowAt(e.target)]?.key !== pressed;
     pressed = null;

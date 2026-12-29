@@ -14,6 +14,9 @@ export const GENRES = [
   { id: 'metal', label: '메탈', tags: ['metal', 'heavy metal', 'thrash metal', 'speed metal', 'british metal', 'classic metal'] },
   { id: 'reggae', label: '레게', tags: ['reggae', 'roots reggae', 'ska', 'rocksteady', 'jamaican ska', 'dub'] },
   { id: 'ballad', label: '발라드·싱어송라이터', tags: ['ballad', 'korean ballad', 'singer-songwriter', 'singer/songwriter', 'soft rock', 'adult contemporary', 'piano rock'] },
+  // Later ones stand at the end, so that ties among the others are decided as before. "blues rock" stays with rock.
+  { id: 'blues', label: '블루스', tags: ['blues', 'electric blues', 'chicago blues', 'delta blues', 'country blues', 'classic blues', 'acoustic blues', 'texas blues', 'soul blues', 'jump blues'] },
+  { id: 'jpop', label: 'J-pop', tags: ['j-pop', 'jpop', 'j-rock', 'city pop', 'kayōkyoku', 'shibuya-kei', 'visual kei', 'japanese pop', 'idol kayō', 'yakousei'] },
 ] as const satisfies readonly { id: string; label: string; tags: readonly string[] }[];
 
 export type GenreId = (typeof GENRES)[number]['id'];

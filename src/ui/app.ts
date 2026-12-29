@@ -71,6 +71,8 @@ export const TEXTS = {
   /** The newest song by name; `others`: how many more were pressed. */
   working: (title: string, others = 0) => `'${title}'${others ? ` 외 ${others}곡` : ''} 주변의 노래를 찾고 있어요`,
   workingAgain: '주변의 노래를 다시 찾고 있어요',
+  /** While the message above the graph is scrolled away. */
+  workingShort: '새 추천을 찾고 있어요',
   drawing: '그래프를 그리고 있어요',
   workingLong: '조금 더 걸리고 있어요',
   keptPool: '새 노래를 불러오지 못해 지금 있는 노래로 추천했어요.',
@@ -169,7 +171,8 @@ function createWorking(onText: (text: string | null) => void) {
       change(next);
       if (running) return;
       running = true;
-      showTimer = setTimeout(() => { write(); el.hidden = false; }, WORKING_DELAY_MS);
+      // Shown first: write() asks where it stands, and hidden it stands nowhere.
+      showTimer = setTimeout(() => { el.hidden = false; write(); }, WORKING_DELAY_MS);
     },
     /** Other words for what is already shown; does not start anything. */
     update(next: string): void {
@@ -273,7 +276,15 @@ export function startApp(root: HTMLElement, api: Api): void {
   const problem = createNotice('notice problem', hideProblem);
   const notices = h('div', { class: 'notices' }, notice.el, problem.el);
   const live = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
-  const working = createWorking((text) => panel.looking(lookingFor === null ? null : text));
+  const working = createWorking((text) => {
+    panel.looking(lookingFor === null ? null : text);
+    waitText = text;
+    placeAway();
+  });
+  /** The same message, short, at the top of the window while the one above the graph is out of sight (a phone, scrolled to the list). */
+  let waitText: string | null = null;
+  const awayText = h('span');
+  const away = h('div', { class: 'working away', 'aria-hidden': 'true', hidden: true }, h('i'), awayText);
   const startup = createStartup(() => void boot('none', null));
   const legend = createLegend();
   const bar = createCategoryBar((genre) => chooseCategory(genre));
@@ -386,7 +397,11 @@ export function startApp(root: HTMLElement, api: Api): void {
     onRemove: removeRec,
     // The 10-second preview (design doc 13). Pressing play is not a listen: nothing here touches the history.
     preview: api.preview ? (id, signal) => api.preview!(id, signal) : undefined,
-    onPreview: (now) => { paintBar(now); tree.sound(now); },
+    onPreview: (now) => {
+      paintBar(now);
+      tree.sound(now);
+      if (now?.state === 'loading' && !counted().includes(now.id)) expectSong(now.id);
+    },
     onPreviewMessage: (text) => playBar?.message(text),
   });
   const search = createSearch({
@@ -410,6 +425,7 @@ export function startApp(root: HTMLElement, api: Api): void {
       if (counted().at(-1) === brief.id) announce(TEXTS.alreadyLatest(brief.title));
       else listen(brief.id);
     },
+    onLikely: (id) => { if (!counted().includes(id)) expectSong(id); },
     preview: panel.player ? {
       button: () => panel.player!.button(),
       assign: (button, brief) => { meet(brief); panel.player!.assign(button, brief.id); },
@@ -506,7 +522,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     app.append(playBar.el);
     liftAbove(playBar.el, notices);
   }
-  root.replaceChildren(app, startup.el, notices, live);
+  root.replaceChildren(app, startup.el, notices, away, live);
 
   /**
    * A notice stands in place of the sentence below the graph: nothing can be pressed there. On a phone that sentence is often further
@@ -542,6 +558,15 @@ export function startApp(root: HTMLElement, api: Api): void {
       },
     });
   }
+  function placeAway(): void {
+    const place = waitText === null || app.hidden || app.inert ? null : working.el.getBoundingClientRect();
+    away.hidden = !place?.height || (place.top >= 0 && place.bottom <= window.innerHeight);
+    if (away.hidden) return;
+    awayText.textContent = owed && waitText !== TEXTS.workingLong ? TEXTS.workingShort : waitText;
+    // Below a notice that stands at the top edge.
+    const shown = notice.el.hidden && problem.el.hidden ? null : notices.getBoundingClientRect();
+    away.style.top = `${shown && shown.top < NOTICE_GAP + away.offsetHeight ? Math.max(0, shown.bottom) + NOTICE_GAP : NOTICE_GAP}px`;
+  }
   function noticePlace(): { left: number; width: number; bottom: number } | null {
     const row = (rewind.on ? rewind.el : belowTree).getBoundingClientRect();
     const words = rule.getBoundingClientRect();
@@ -557,7 +582,10 @@ export function startApp(root: HTMLElement, api: Api): void {
     return sees(bottom) ? { left, width: alone ? beside : legend.getBoundingClientRect().left - left - NOTICE_GAP, bottom } : null;
   }
   window.addEventListener('resize', placeNotices);
-  window.addEventListener('scroll', () => { if (!notice.el.hidden || !problem.el.hidden) placeNotices(); }, { passive: true });
+  window.addEventListener('scroll', () => {
+    if (!notice.el.hidden || !problem.el.hidden) placeNotices();
+    if (waitText !== null) placeAway();
+  }, { passive: true });
 
   // ---- Asking the server for a pool ---------------------------------------
 
@@ -642,6 +670,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     request = mine;
     const number = run;
     askedGenre = category;
+    expected = null;
     const key = stateKey();
     const known = () => {
       const kept = keptPool();
@@ -1214,6 +1243,14 @@ export function startApp(root: HTMLElement, api: Api): void {
     return true;
   }
 
+  /** The song that the server was last told to get ready for (Api.likely). A new request for a pool ends that. */
+  let expected: string | null = null;
+  function expectSong(id: string): void {
+    if (id === expected || rewind.on) return;
+    expected = id;
+    api.likely?.(id);
+  }
+
   /**
    * Records the listen at once; the recommendations change when the songs around it have come (design doc 7.2).
    * Several presses in a row become one request: each one starts the quiet time again.
@@ -1225,6 +1262,8 @@ export function startApp(root: HTMLElement, api: Api): void {
     page = 'list';
     selected = null;
     problem.close();
+    // The quiet time is not lost: the server begins now.
+    if (!keptPool()) expectSong(id);
     const mine = pending.at(-1)!;
     // Before saving: a browser that refuses to save says so on top of it.
     offers.add(TEXTS.recorded(song(id).title), () => takeBack(mine), { valid: () => pending.includes(mine) || base.includes(mine), waits: true });
@@ -1242,6 +1281,7 @@ export function startApp(root: HTMLElement, api: Api): void {
     page = 'song';
     selected = id;
     render(null);
+    if (!counted().includes(id)) expectSong(id);
     const rank = shown()?.recommendations.find((r) => r.id === id)?.rank;
     announce(rank ? `${rank}위 점수 내역을 보여줘요: ${songName(id)}` : `노래 화면을 보여줘요: ${songName(id)}`);
   }

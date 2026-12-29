@@ -200,6 +200,8 @@ aside { display: flex; flex: none; flex-direction: column; width: var(--panel); 
   transform: translateX(-50%);
   pointer-events: none;
 }
+/* The short form at the top of the window, while the one above the graph is scrolled away (app.ts placeAway). */
+.working.away { position: fixed; z-index: 10; top: 8px; white-space: nowrap; }
 .working i, .dots i { display: block; width: 8px; height: 8px; background: var(--accent-strong); border-radius: 50%; animation: pulse 1s ease-in-out infinite; }
 .dots { display: flex; gap: 8px; justify-content: center; }
 .dots i:nth-child(2) { animation-delay: .15s; }

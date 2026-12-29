@@ -1,5 +1,6 @@
 // Builds server/data/bootstrap.json (design doc 4.2) and src/data/artist-ids.json from the collected sample
-// (test/fixtures/songs.json) and the responses kept in .cache/. No network. Run: npm run bootstrap
+// (test/fixtures/songs.json), the songs added later (scripts/more-picked.json, made by collect-more.ts) and the responses kept in
+// .cache/. No network. Run: npm run bootstrap
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ import type { Bootstrap, BootstrapSong, RawTag } from '../server/db.ts';
 const root = (path: string) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 const CACHE = root('.cache');
 const SONGS = root('test/fixtures/songs.json');
+const MORE = root('scripts/more-picked.json');
 const OUTPUT = root('server/data/bootstrap.json');
 const ARTIST_IDS = root('src/data/artist-ids.json');
 
@@ -31,6 +33,9 @@ if (!existsSync(`${CACHE}/similar`) || !existsSync(`${CACHE}/metadata`)) {
 
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T;
 const sample = readJson<{ meta: { collectedAt: string }; nodes: Song[] }>(SONGS);
+
+/** songs: genre -> songs of it. seeds: a genre without songs in the sample -> the songs that start a pool. */
+const more = readJson<{ songs: Record<string, string[]>; seeds: Partial<Record<GenreId, string[]>>; omit: string[] }>(MORE);
 
 const similar = new Map<string, [string, number][]>();
 for (const file of readdirSync(`${CACHE}/similar`).filter((name) => name.endsWith('.json')).sort()) {
@@ -81,7 +86,7 @@ const fromMetadata = (id: string, meta: ApiMetadata): BootstrapSong => ({
   ...(meta.release?.name ? { album: meta.release.name } : {}), tags: rawTags(meta), ...extras(meta), ...performersOf(meta),
 });
 
-// --- songs: the sample, and every song of its lists that has information
+// --- songs: the sample and the added songs, and every song of the lists of the sample and of the added starting songs that has information
 const sampleIds = new Set(sample.nodes.map((song) => song.id));
 const songs = new Map<string, BootstrapSong>();
 for (const song of sample.nodes) {
@@ -91,12 +96,20 @@ for (const song of sample.nodes) {
     releaseDate: song.releaseDate ?? (meta.release?.year ? String(meta.release.year) : null) });
 }
 const lists: Bootstrap['lists'] = {};
-for (const song of [...sample.nodes].sort((a, b) => (a.id < b.id ? -1 : 1))) {
-  const rows = similar.get(song.id);
+const addSong = (id: string) => {
+  const meta = metadataOf(id);
+  if (!meta) throw new Error(`.cache/metadata has no information for the added song ${id}`);
+  if (!songs.has(id)) songs.set(id, fromMetadata(id, meta));
+};
+/** The first collection: what the file of now holds without the mark `later`. The later songs brought information for songs of the old lists too. */
+const first = new Set(existsSync(OUTPUT) ? readJson<Bootstrap>(OUTPUT).songs.filter((song) => !song.later).map((song) => song.id) : sampleIds);
+for (const id of new Set([...Object.values(more.songs), ...Object.values(more.seeds)].flat())) addSong(id);
+for (const id of [...new Set([...sampleIds, ...Object.values(more.seeds).flat()])].sort()) {
+  const rows = similar.get(id);
   if (!rows) continue;
-  lists[song.id] = rows;
+  lists[id] = rows;
   for (const [other] of rows) {
-    if (songs.has(other)) continue;
+    if (songs.has(other) || more.omit.includes(other)) continue;
     const meta = metadataOf(other);
     if (meta?.artist?.artists?.length && meta.recording?.name) songs.set(other, fromMetadata(other, meta));
   }
@@ -107,6 +120,7 @@ const unit = new Map(GENRES.map(({ id, tags }) => [id, new Map(tags.map((tag) =>
 const vectors = vectorizeTags(sample.nodes);
 const genreSeeds = {} as Record<GenreId, string[]>;
 for (const { id: genre } of GENRES) {
+  if (more.seeds[genre]) { genreSeeds[genre] = more.seeds[genre]; continue; }
   const fitting = sample.nodes
     .filter((song) => genresOf(vectors.get(song.id)!).includes(genre))
     .map((song) => ({ song, fit: cosine(unit.get(genre)!, vectors.get(song.id)!), count: similar.get(song.id)?.length ?? 0 }))
@@ -129,9 +143,10 @@ const sorted = <T>(record: Record<string, T>) => Object.fromEntries(Object.entri
 const bootstrap: Bootstrap = {
   version: 1,
   collectedAt: sample.meta.collectedAt,
-  songs: [...songs.values()].sort((a, b) => (a.id < b.id ? -1 : 1)),
+  songs: [...songs.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map((song) => (first.has(song.id) ? song : { ...song, later: true as const })),
   lists: sorted(lists),
   genreSeeds,
+  filled: Object.keys(more.songs).filter((key) => !more.seeds[key as GenreId]),
 };
 mkdirSync(dirname(OUTPUT), { recursive: true });
 writeFileSync(OUTPUT, JSON.stringify(bootstrap) + '\n');
@@ -148,6 +163,6 @@ mkdirSync(dirname(ARTIST_IDS), { recursive: true });
 writeFileSync(ARTIST_IDS, JSON.stringify(sorted(artistIds), null, 2) + '\n');
 
 const names = (id: string) => `${songs.get(id)?.artist} - ${songs.get(id)?.title}`;
-console.log(`bootstrap.json: ${bootstrap.songs.length} songs (${sampleIds.size} of the sample), ${Object.keys(lists).length} lists`);
+console.log(`bootstrap.json: ${bootstrap.songs.length} songs (${sampleIds.size} of the sample, ${new Set(Object.values(more.songs).flat()).size} added by genre), ${Object.keys(lists).length} lists`);
 for (const { id } of GENRES) console.log(`  ${id}: ${genreSeeds[id].length} seeds, e.g. ${names(genreSeeds[id][0]!)}`);
 console.log(`artist-ids.json: ${Object.keys(artistIds).length} artists`);

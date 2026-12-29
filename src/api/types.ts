@@ -76,6 +76,11 @@ export interface Api {
   similarArtists?(id: string, signal: AbortSignal): Promise<ArtistsResponse>;
   /** Ask the server to fetch the songs of chosen artists ahead of time. A failure is ignored. */
   warm(artists: string[]): void;
+  /**
+   * POST /api/likely { song }: this song is on the screen and will probably be pressed next; the server gets ready for it. Only the id travels,
+   * 202 without a body, a failure is ignored. Optional so that fakes without it still fit.
+   */
+  likely?(song: string): void;
   pool(request: PoolRequest, signal: AbortSignal): Promise<PoolResponse>;
   /** GET /api/preview/<songId>. Optional so that fakes without it still fit; the screen then shows no play buttons. */
   preview?(id: string, signal: AbortSignal): Promise<PreviewResponse>;

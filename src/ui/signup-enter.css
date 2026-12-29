@@ -22,3 +22,21 @@
 @media (prefers-reduced-motion: reduce) {
   .signup.entering *, .signup-column[data-from] { animation: none; }
 }
+
+/* The 14 genres in even rows: 7 and 7 on a wide window (wider than the column), else 5, 5 and 4, and threes on a phone. */
+.genre-bubbles { max-width: 712px; margin: 0 auto; }
+@media (min-width: 1080px) {
+  .genre-bubbles { width: 1000px; max-width: none; margin: 0 0 0 calc(50% - 500px); }
+}
+/* Five rows between the sentence and the button on a phone of 375 x 812, with room for the button that leads to the small genres. */
+@media (max-width: 599px) {
+  .signup-column:has(.genre-bubbles) .signup-me { display: none; }
+  .genre-bubbles { row-gap: 0; }
+  /* The hint has its own line above the button here: over the bubbles it would cover the last row. */
+  .signup-bottom .small-jump { position: static; display: block; min-height: 32px; margin: 0 auto 6px; transform: none; font-size: 13px; }
+  .signup-bottom .small-jump[hidden] { display: none; }
+  .genre-bubbles .slot { width: 108px; height: 90px; }
+  .genre-bubbles .bubble { width: 88px; height: 88px; }
+  .genre-bubbles .slot[data-level="1"] .bubble { width: 94px; height: 94px; }
+  .genre-bubbles .slot[data-level="2"] .bubble { width: 96px; height: 96px; }
+}

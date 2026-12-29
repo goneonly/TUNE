@@ -8,7 +8,11 @@ import { pickPerformers } from './evidence.ts';
 import { UpstreamError } from './upstream.ts';
 import type { Priority, Upstream } from './upstream.ts';
 
-export interface Call { priority: Priority; signal?: AbortSignal }
+export interface Call {
+  priority: Priority; signal?: AbortSignal;
+  /** ④ and ⑤: called when the request leaves the line. */
+  onLeave?: () => void;
+}
 
 /** ④ for one song. The shape the scripts' chooseTags and regionOf read; artist tags say whose tag they are. */
 export interface MetaTag { tag: string; count: number; genre_mbid?: string; artist_mbid?: string }
@@ -57,21 +61,22 @@ export function createSources(upstream: Upstream) {
    * ④ and ⑤ take many ids at once, and everybody waits in the same line. So ids go along with a request of the same kind that has not
    * left yet, as long as they fit: one place in the line instead of two. Everybody gets the whole answer and takes what they asked for.
    */
-  interface Group { key: string; ids: Set<string>; open: boolean }
+  interface Group { key: string; ids: Set<string>; open: boolean; onLeave: (() => void)[] }
   const groups = new Map<string, Group>();
   let groupNumber = 0;
   function askTogether(url: string, ids: readonly string[], size: number, bodyOf: (ids: string[]) => unknown, call: Call): Promise<unknown> {
     const kind = `${call.priority} ${url}`;
     let group = groups.get(kind);
     if (!group?.open || new Set([...group.ids, ...ids]).size > size) {
-      group = { key: `together ${++groupNumber} ${url}`, ids: new Set(), open: true };
+      group = { key: `together ${++groupNumber} ${url}`, ids: new Set(), open: true, onLeave: [] };
       groups.set(kind, group);
     }
     const mine = group;
     for (const id of ids) mine.ids.add(id);
-    const body = () => { mine.open = false; return bodyOf([...mine.ids]); };
+    if (call.onLeave) mine.onLeave.push(call.onLeave);
+    const body = () => { mine.open = false; mine.onLeave.forEach((left) => left()); return bodyOf([...mine.ids]); };
     const leave = () => { mine.open = false; }; // answered, failed or dropped: nobody may join any more
-    const answer = upstream.request(url, { ...call, key: mine.key, body });
+    const answer = upstream.request(url, { priority: call.priority, signal: call.signal, key: mine.key, body });
     answer.then(leave, leave);
     return answer;
   }

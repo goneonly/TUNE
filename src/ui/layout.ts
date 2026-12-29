@@ -127,7 +127,7 @@ const LONG_SEARCH = 4;
 const VERY_LONG_SEARCH = 8;
 
 /** Number of kinds (genres) on the circle; core/groups.ts has their order. */
-export const KINDS = 12;
+export const KINDS = 14;
 /** Nodes of different kinds push each other apart harder, those of one kind less. */
 const STRANGERS = 2;
 const FAMILY = 0.7;

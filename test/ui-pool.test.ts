@@ -293,7 +293,7 @@ describe('when the server fails (design doc 7.3)', () => {
     api.handlers.pool = (request) => ({ ...poolFor(request), degraded: true });
     await startSignedUp([], true, api);
     expect($('.degraded').hidden).toBe(false);
-    expect($('.degraded').textContent).toBe('저장된 노래만으로 추천했어요.');
+    expect($('.degraded').textContent).toBe('음악 정보 서비스가 늦어서, 이미 모아 둔 노래로 추천했어요.');
     expect(looks('rec')).toHaveLength(5);
     api.handlers.pool = (request) => poolFor(request);
     await tapSong(S.s07);

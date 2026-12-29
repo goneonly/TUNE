@@ -189,7 +189,7 @@ export function createPanel(options: PanelOptions) {
   const list = h('ol', { class: 'recs' });
   const shortage = h('p', { class: 'note' });
   const fewSmall = h('p', { class: 'note few-small', hidden: true });
-  const savedOnly = h('p', { class: 'note degraded', hidden: true }, '저장된 노래만으로 추천했어요.');
+  const savedOnly = h('p', { class: 'note degraded', hidden: true }, '음악 정보 서비스가 늦어서, 이미 모아 둔 노래로 추천했어요.');
 
   const formulaButtons = (['new', 'old'] as const).map((formula) => button('', FORMULA_NAMES[formula], () => options.onFormula(formula)));
   const columns = (['new', 'old'] as const).map((formula) => {

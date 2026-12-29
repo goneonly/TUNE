@@ -10,12 +10,15 @@ export const TRIES_BACKGROUND = 3;
 /** Work ahead (upstream.ts) is not worth a second try, and waits until no user has asked the host for this long. */
 export const TRIES_AHEAD = 1;
 export const AHEAD_IDLE_MS = 1500;
+/** Likely work (the song that is probably pressed next): one more try, and background work leaves it the line for this long after each answer. */
+export const TRIES_LIKELY = 2;
+export const AFTER_LIKELY_MS = 700;
 export const BLOCK_PAUSE_MS = 600_000;
 /**
  * On a deployed server: the most requests that wait for one host. More people at once get what is stored right away,
  * instead of a place in a line that is longer than anybody waits. A pool gives up after 12 s, about 11 requests.
  */
-export const MAX_WAITING = { user: 40, background: 300, ahead: 40 } as const;
+export const MAX_WAITING = { user: 40, likely: 10, background: 300, ahead: 40 } as const;
 
 export const POOL_SIZE = 150;
 export const PER_ARTIST = 3;
@@ -54,6 +57,8 @@ export const AHEAD_SONGS = 5;
 /** So many of them come before the lists that are asked for in the background (BACKGROUND_LISTS), the others after. */
 export const AHEAD_FIRST = 2;
 export const AHEAD_REQUESTS = 30;
+/** The most requests for one song that is probably pressed next. */
+export const LIKELY_REQUESTS = 14;
 /** Lists that work ahead has laid ready, at most (in memory, about 20 KB each). */
 export const PREPARED_LISTS = 300;
 /** Artists who sang or played on a song (④ recording.rels) kept per song (design: Korean non-idol songs). */

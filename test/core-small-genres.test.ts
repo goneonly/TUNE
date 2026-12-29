@@ -10,15 +10,15 @@ const dir = new URL('./fixtures/api/pools/', import.meta.url);
 const pools: Scenario[] = readdirSync(dir).filter((f) => /^scenario-\d+\.json$/.test(f)).sort().map((f) => JSON.parse(readFileSync(new URL(f, dir), 'utf8')));
 
 describe('the list', () => {
-  it('has 61 names, each once, all below one of the 12 big genres; every big one but K-pop has at least three', () => {
-    expect(SMALL_GENRES).toHaveLength(61);
-    expect(new Set(SMALL_GENRES.map((g) => g.id)).size).toBe(61);
-    expect(new Set(SMALL_GENRES.map((g) => g.label)).size).toBe(61);
+  it('has 68 names, each once, all below one of the 14 big genres; every big one but K-pop has at least two', () => {
+    expect(SMALL_GENRES).toHaveLength(68);
+    expect(new Set(SMALL_GENRES.map((g) => g.id)).size).toBe(68);
+    expect(new Set(SMALL_GENRES.map((g) => g.label)).size).toBe(68);
     const big = GENRES.map((g) => g.id);
     for (const g of SMALL_GENRES) for (const parent of g.parents) expect(big).toContain(parent);
     for (const id of big) {
       if (id === 'kpop') expect(smallGenresOf(id)).toEqual([]);
-      else expect(smallGenresOf(id).length).toBeGreaterThanOrEqual(3);
+      else expect(smallGenresOf(id).length).toBeGreaterThanOrEqual(2);
       expect(smallGenresOf(id).length).toBeLessThanOrEqual(8);
     }
   });

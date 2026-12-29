@@ -150,6 +150,7 @@ export function createSignup({ profile, note, api, onDone, onCancel, onEdit }: S
     say('');
     drawGenres();
   });
+  genreBubbles.classList.add('genre-bubbles');
   // Below the bubbles and folded, so that the question is not longer for those who do not need it.
   const smallTitle = h('summary', {});
   const smallGroups = h('div', { class: 'small-groups' });
