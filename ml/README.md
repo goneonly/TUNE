@@ -26,6 +26,18 @@
 | 9 | `node ml/eval/rank.ts --cases=ml/data/ranking --split=train --world=live --out=train-live` | 노래마다 신호를 뽑는다. val은 `--cases=ml/data --split=val --out=val-live` | 약 1분 |
 | 10 | `python3 ml/rank.py cv`, `check`, `export linear 0.01 2` | 비교하고, 앱이 읽는 `server/data/ranking.json`을 만든다 | 약 1분 |
 
+지금 앱의 모델은 조각 0~7로 배웠다([korean.md](../docs/impl/dl/korean.md)). 위의 2, 5, 7번 대신 다음을 실행한다. 결과는 `ml/data/kr/`에 생긴다.
+
+```
+python3 ml/fetch.py 12
+python3 ml/korean.py 0 8
+python3 ml/prepare.py --pieces 8 --out ml/data/kr/out --korean ml/data/korean/artists-0-8.json --also ml/data/out/songs.jsonl --min-korean 5
+python3 ml/train.py --out ml/data/kr/out --seeds 1
+node ml/export.ts --data=ml/data/kr
+```
+
+마지막 비교는 `ml/ranking_cases.py --data ml/data/kr --pieces 8 12 --folder final`로 문제를 만들고, `node ml/eval/run.ts db --data=ml/data/kr` 뒤에 `node ml/eval/versions.ts`로 한다(파일 첫머리에 쓰는 법).
+
 설정을 다시 고르려면 `python3 ml/train.py --search`(약 25분)를 실행하고, 가장 좋은 값을 `train.py`의 `CHOSEN`에 적는다. `val` 문제만 쓴다. `test`는 보지 않는다.
 
 후보 찾기 비교(`eval/candidates.ts`)와 새 사람 고르기(`newcomers.py`, 조각 4개 1.75GB 더 필요)는 [candidates.md](../docs/impl/dl/candidates.md)에 있다.
