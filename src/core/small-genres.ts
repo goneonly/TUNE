@@ -1,8 +1,9 @@
-// Small genres below the 12 big ones. The names are the official genre names of MusicBrainz, exactly as its genre list spells them
+// Small genres below the big ones. The names are the official genre names of MusicBrainz, exactly as its genre list spells them
 // (https://musicbrainz.org/ws/2/genre/all?fmt=txt, 2,232 names, read on 2026-12-26; tags and genres of MusicBrainz: CC BY-NC-SA 3.0,
 // https://musicbrainz.org/doc/MusicBrainz_Database). Only the names that the app needs are kept here; nothing is asked for at run time.
 // Chosen by how often they occur among the 2,783 tagged songs of the app's real data: at most the 6 most frequent per big genre, each in
-// 15 songs or more. K-pop has none: MusicBrainz knows no small genre of it that our songs carry.
+// 15 songs or more. Those of blues and J-pop came with their songs (scripts/collect-more.ts), a dozen clear songs or more each.
+// K-pop has none: MusicBrainz knows no small genre of it that our songs carry.
 import { GENRES } from './genres.ts';
 import type { GenreId } from './genres.ts';
 import type { Song, Tag, Taste } from './types.ts';
@@ -17,7 +18,7 @@ export const SMALL_GENRES = [
   { id: 'alternative pop', label: '얼터너티브 팝', parents: ['pop'] },
   { id: 'classic rock', label: '클래식 록', parents: ['rock'] },
   { id: 'hard rock', label: '하드 록', parents: ['rock'] },
-  { id: 'blues rock', label: '블루스 록', parents: ['rock'] },
+  { id: 'blues rock', label: '블루스 록', parents: ['rock', 'blues'] },
   { id: 'arena rock', label: '아레나 록', parents: ['rock'] },
   { id: 'art rock', label: '아트 록', parents: ['rock'] },
   { id: 'progressive rock', label: '프로그레시브 록', parents: ['rock'] },
@@ -70,6 +71,13 @@ export const SMALL_GENRES = [
   { id: 'soft rock', label: '소프트 록', parents: ['ballad', 'rock'] },
   { id: 'singer-songwriter', label: '싱어송라이터', parents: ['ballad'] },
   { id: 'piano rock', label: '피아노 록', parents: ['ballad'] },
+  { id: 'electric blues', label: '일렉트릭 블루스', parents: ['blues'] },
+  { id: 'chicago blues', label: '시카고 블루스', parents: ['blues'] },
+  { id: 'delta blues', label: '델타 블루스', parents: ['blues'] },
+  { id: 'country blues', label: '컨트리 블루스', parents: ['blues'] },
+  { id: 'acoustic blues', label: '어쿠스틱 블루스', parents: ['blues'] },
+  { id: 'j-rock', label: 'J-록', parents: ['jpop'] },
+  { id: 'city pop', label: '시티 팝', parents: ['jpop'] },
 ] as const satisfies readonly { id: string; label: string; parents: readonly GenreId[] }[];
 
 export type SmallGenreId = (typeof SMALL_GENRES)[number]['id'];

@@ -31,14 +31,15 @@ export function spreadArtists<T>(songs: readonly T[], artistOf: (song: T) => str
  * The shipped songs of every small genre, best first. Only the shipped ones, in an order that no later answer of a service changes:
  * otherwise the same taste would start from other songs after every new song in the store, and the recommendations would jump.
  * A song with a shipped list goes a little ahead of one whose list has to be asked for.
+ * Songs that were added later count only for the small genres they were added for: the others keep the songs they had, and with them their recommendations.
  */
-export function smallSeedsOf({ songs, lists }: Pick<Bootstrap, 'songs' | 'lists'>): Record<string, string[]> {
+export function smallSeedsOf({ songs, lists, filled = [] }: Pick<Bootstrap, 'songs' | 'lists' | 'filled'>): Record<string, string[]> {
   const rich = (song: BootstrapSong) => (lists[song.id]?.length ?? 0) >= MIN_RICH_LIST;
   /** Known to have no songs beside it, or hardly any: it would start nothing. */
   const poor = (song: BootstrapSong) => lists[song.id] !== undefined && !rich(song);
   const usable = songs.filter((song) => !poor(song) && !isVariantSong(song) && !isPlaceholderArtist(song.artists[0]?.name ?? ''));
   return Object.fromEntries(SMALL_GENRES.map(({ id: small }) => {
-    const ranked = usable.map((song) => ({ song, strength: smallStrength(song.tags, song.artists[0]!.id, small) })).filter(({ strength }) => strength > 0)
+    const ranked = usable.filter((song) => !song.later || filled.includes(small)).map((song) => ({ song, strength: smallStrength(song.tags, song.artists[0]!.id, small) })).filter(({ strength }) => strength > 0)
       .map(({ song, strength }) => ({ song, value: strength + (rich(song) ? RICH_BONUS : 0) }))
       .sort((a, b) => b.value - a.value || (a.song.id < b.song.id ? -1 : 1)).map(({ song }) => song);
     return [small, spreadArtists(ranked, (song) => song.artists[0]!.id).slice(0, SMALL_FILL).map((song) => song.id)];

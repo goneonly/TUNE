@@ -22,6 +22,9 @@ export const GROUP_COLORS: Record<GenreId, { fill: string; text: string }> = {
   metal: { fill: '#4A4F57', text: '#4A4F57' },
   reggae: { fill: '#2E9E4F', text: '#217239' },
   ballad: { fill: '#7FC4F0', text: '#476E86' },
+  // As far from the others as those are from each other, also with the common kinds of colour blindness.
+  blues: { fill: '#2F4BFF', text: '#2F4BFF' },
+  jpop: { fill: '#B4E84C', text: '#4B6B12' },
 };
 
 export const GROUP_TEXTS = {

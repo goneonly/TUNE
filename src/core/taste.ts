@@ -44,9 +44,13 @@ export function tasteVector(genres: Taste['genres'], small: Taste['small'] = [])
 
 export const genreFit = (id: GenreId, vector: TagVector) => cosine(GENRE_VECTORS.get(id)!, vector);
 
+/** K-pop groups sing in Japanese too, and one person tags such a song "j-pop": among K-pop songs that rare tag would win. It stays K-pop. */
+const isKpop = (vector: TagVector) => vector.has('k-pop') || vector.has('kpop');
+
 /** Genres that a song (or an artist) belongs to, best first. An empty vector gives []. */
 export function genresOf(vector: TagVector): GenreId[] {
   const fits = GENRES
+    .filter(({ id }) => id !== 'jpop' || !isKpop(vector))
     .map(({ id }) => ({ id, fit: genreFit(id, vector) }))
     .filter(({ fit }) => fit > 0)
     .sort((a, b) => byValueThenId(a.fit, a.id, b.fit, b.id));

@@ -20,6 +20,8 @@ const idOf = (name: string) => artistsByCount.find((a) => a.name === name)!.id;
 const choose = (names: readonly string[], strength: Strength = 1): Taste['artists'] =>
   Object.fromEntries(names.map((name) => [idOf(name), strength]));
 const tagsOf = (id: string) => rec.songs.get(id)!.tags.map((t) => t.name);
+/** The genres of the collected sample. Blues and J-pop came later, with songs of their own: test/more-genres.test.ts. */
+const SAMPLED = GENRES.filter(({ id }) => id !== 'blues' && id !== 'jpop');
 const tagsFor = (id: GenreId): readonly string[] => GENRES.find((g) => g.id === id)!.tags;
 
 describe('genres', () => {
@@ -31,10 +33,10 @@ describe('genres', () => {
   });
 
   it('uses only tags that exist in the data', () => {
-    expect(GENRES.flatMap((g) => g.tags).filter((tag) => !inData.has(tag))).toEqual([]);
+    expect(SAMPLED.flatMap((g) => g.tags).filter((tag) => !inData.has(tag))).toEqual([]);
   });
 
-  it.each(GENRES.map((g) => g.id))('%s alone gives its own songs and five recommendations', (id) => {
+  it.each(SAMPLED.map((g) => g.id))('%s alone gives its own songs and five recommendations', (id) => {
     const { tasteSongs: chosen, recommendations } = rec.recommend(taste({ genres: { [id]: 1 } }), [], DEFAULT_SETTINGS);
     expect(chosen.length).toBeGreaterThanOrEqual(3); // country has only a few typical songs in the data
     for (const s of chosen) {
@@ -143,7 +145,7 @@ describe('artists', () => {
 });
 
 describe('every choice is represented', () => {
-  const allGenres = Object.fromEntries(GENRES.map((g) => [g.id, 1])) as Taste['genres'];
+  const allGenres = Object.fromEntries(SAMPLED.map((g) => [g.id, 1])) as Taste['genres'];
   const represented = (chosen: TasteSong[]) => new Set(chosen.flatMap((s) => s.reasons.genres));
   const perArtist = (chosen: TasteSong[]) => {
     const count = new Map<string, number>();
@@ -151,18 +153,18 @@ describe('every choice is represented', () => {
     return Math.max(...count.values());
   };
 
-  it('all twelve genres, also at different strengths', () => {
-    for (const strong of [null, ...GENRES.map((g) => g.id)]) {
+  it('all genres of the sample, also at different strengths', () => {
+    for (const strong of [null, ...SAMPLED.map((g) => g.id)]) {
       const chosen = tasteSongs(taste({ genres: strong ? { ...allGenres, [strong]: 2 } : allGenres }));
       expect(chosen).toHaveLength(12);
-      expect(represented(chosen).size).toBe(GENRES.length);
+      expect(represented(chosen).size).toBe(SAMPLED.length);
       expect(perArtist(chosen)).toBeLessThanOrEqual(2);
     }
   });
 
   it('many combinations of genres', () => {
-    for (let mask = 1; mask < 2 ** GENRES.length; mask += 7) {
-      const ids = GENRES.map((g) => g.id).filter((_, i) => mask & (1 << i));
+    for (let mask = 1; mask < 2 ** SAMPLED.length; mask += 7) {
+      const ids = SAMPLED.map((g) => g.id).filter((_, i) => mask & (1 << i));
       const chosen = tasteSongs(taste({ genres: Object.fromEntries(ids.map((id) => [id, 1])) }));
       expect([...represented(chosen)].sort()).toEqual([...ids].sort());
     }
@@ -176,7 +178,7 @@ describe('every choice is represented', () => {
     expect(chosen.length).toBeGreaterThan(12);
     expect(chosen.length).toBeLessThanOrEqual(24);
     expect(new Set(chosen.slice(0, 12).map((s) => artistOf(s.id)))).toEqual(new Set(kpop));
-    expect(represented(chosen).size).toBe(GENRES.length);
+    expect(represented(chosen).size).toBe(SAMPLED.length);
     expect(perArtist(chosen)).toBeLessThanOrEqual(2);
   });
 
