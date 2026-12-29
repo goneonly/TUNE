@@ -41,7 +41,7 @@ export function createRecommender(
     links: graph.links,
     recommend: (taste, history, settings, feedback, genre) => recommend(
       graph, tasteVector(taste.genres, taste.small), pickTasteSongs(graph, songs, taste), cleanHistory(history, songs), settings, feedback, genre,
-      chosenSmall(taste).length > 0 ? (id) => songs.get(id)!.artists[0]!.name : null),
+      chosenSmall(taste).length > 0 ? (id) => songs.get(id)!.artists[0]!.name : null, dataset.prior ?? null),
     recommendOld: (history, feedback) => recommendOld(graph, cleanHistory(history, songs), feedback?.removed),
   };
 }

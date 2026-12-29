@@ -55,5 +55,6 @@ export function withGenreSongs(pool: Dataset, more: Omit<GenreSongs, 'id'>): Dat
     edges: [...pool.edges, ...more.edges].filter(inside),
     relations: [...(pool.relations ?? []), ...more.relations].filter(inside),
     listenCounts: { ...pool.listenCounts, ...more.listenCounts },
+    ...(pool.prior ? { prior: pool.prior } : {}),
   };
 }

@@ -1,7 +1,7 @@
 // What the screen uses to talk to the local server (design doc 7.1). Every failure becomes an ApiError or an AbortError;
 // a malformed answer is an error too, never a crash further down.
 import { checkHint } from './place.ts';
-import type { CoListen, Evidence, GenreId, GenreSongs, Relation, Song, Taste } from '../core/index.ts';
+import type { CoListen, Evidence, GenreId, GenreSongs, Prior, Relation, Song, Taste } from '../core/index.ts';
 import { EVIDENCE_KEYS, GENRES, RECAP_KINDS, RECAP_SIZE, RELATION_KINDS } from '../core/index.ts';
 import type {
   Api, ApiError, ArtistBrief, ArtistsResponse, PoolRequest, PoolResponse, SearchMode, SearchResponse, SongBrief,
@@ -76,6 +76,8 @@ const isSong = (v: unknown): v is Song =>
   && (v.releaseDate === null || isString(v.releaseDate)) && typeof v.tagOnly === 'boolean' && isList(v.tags, isTag)
   && isList(v.artists, isCredit) && v.artists.length > 0;
 const isEdge = (v: unknown): v is CoListen => isObject(v) && isString(v.source) && isString(v.target) && isNumber(v.score);
+const isPrior = (v: unknown): v is Prior => isObject(v) && isNumber(v.power) && v.power > 0 && isObject(v.factors)
+  && Object.values(v.factors).every((x) => isNumber(x) && x > 0);
 const isRelation = (v: unknown): v is Relation => isObject(v) && isString(v.source) && isString(v.target)
   && (RELATION_KINDS as readonly string[]).includes(v.kind as string) && isNumber(v.strength) && v.strength > 0 && v.strength <= 1;
 
@@ -113,11 +115,13 @@ function poolResponse(value: unknown): PoolResponse {
     || !Object.values(value.listenCounts).every(isNumber) || !isList(value.missing, isString)
     || !isList(value.pendingArtists, isString) || typeof value.degraded !== 'boolean'
     || (value.relations !== undefined && !isList(value.relations, isRelation))
+    || (value.prior !== undefined && !isPrior(value.prior))
     || (value.removed !== undefined && !isList(value.removed, isSongBrief))) throw bad();
   return {
     songs: value.songs, edges: value.edges,
     ...(value.relations !== undefined ? { relations: value.relations as Relation[] } : {}),
     listenCounts: value.listenCounts as Record<string, number>,
+    ...(value.prior !== undefined ? { prior: value.prior as Prior } : {}),
     missing: value.missing, pendingArtists: value.pendingArtists, degraded: value.degraded,
     ...(value.removed !== undefined ? { removed: value.removed } : {}),
     ...(value.genre !== undefined ? { genre: genreSongs(value.genre) } : {}),

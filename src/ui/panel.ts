@@ -365,6 +365,8 @@ export function createPanel(options: PanelOptions) {
         step('여러 곡 종합', num(combined.value, 4), `영향을 준 ${contributors.length}곳을 합친 값`,
           h('div', { class: 'scale', 'aria-hidden': 'true' }, '0%', shareBar, '100%'), shareList,
           contributors.length > 1 ? '출발점마다 구한 연관도를 비중에 따라 합쳐요. 최근에 들은 곡일수록 비중이 커요. 그래서 연관도보다 작거나 클 수 있어요.' : null),
+        ...(b.learned === undefined ? [] : [step('학습한 취향', `×${num(b.learned, 2)}`, b.learned >= 1 ? '들은 곡들과 잘 어울려요' : '들은 곡들과 조금 멀어요', null,
+          '여러 사람이 함께 들은 기록을 학습한 결과로 후보의 순서를 조정해요. 1보다 크면 앞으로, 작으면 뒤로 가요. 내 기록은 학습에 쓰지 않아요.')]),
         step('다양성 조정', score.final, diversity.similarTo ? `감점 ${score.penalty}, 최종 점수` : '감점 없음, 최종 점수',
           diversity.similarTo
             ? `최종 점수 = 종합 점수를 후보끼리 비교하게 바꾼 ${score.relevance} − 감점 ${score.penalty}. 감점 원인: 먼저 뽑힌 ${song(diversity.similarTo).title}`
