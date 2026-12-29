@@ -1,6 +1,6 @@
 // The contract between the server (server/) and the screen (src/ui, src/api/client.ts): design doc 5.3 and 7.1.
 // Plain data only, so that both sides, and Node's type stripping, can import it. Do not add behaviour here.
-import type { CoListen, Evidence, GenreId, GenreSongs, Recap, Relation, Song, Taste } from '../core/index.ts';
+import type { CoListen, Evidence, GenreId, GenreSongs, Recap, Prior, Relation, Song, Taste } from '../core/index.ts';
 
 /** Every song and artist id is a MusicBrainz UUID; the server answers 400 `bad_id` to anything else. */
 export const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -55,6 +55,8 @@ export interface PoolResponse {
   relations?: Relation[];
   /** Every song in `songs`; 1 or more. */
   listenCounts: Record<string, number>;
+  /** What was learned about the songs of `songs` and of `genre` for these listens; left out without a model or without a listen it knows. */
+  prior?: Prior;
   /** Listened songs the services know nothing about. */
   missing: string[];
   /** Chosen artists whose songs are still being looked for; ask again in a few seconds. */

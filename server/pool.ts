@@ -13,6 +13,7 @@ import { buildRelations, orderSimilarArtists, parseGenreList, parsePerformers, s
 import type { SongRow, StoredTags } from './db.ts';
 import { isEarly } from './upstream.ts';
 import type { Early } from './upstream.ts';
+import { priorOf } from './ranking.ts';
 import { artistKeys } from './same-artist.ts';
 import { spreadArtists } from './small-seeds.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
@@ -127,7 +128,7 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
    * after the other, with the lowest priority; the next pool that anybody asks for ends it. Nothing is sent to the screen, only stored.
    */
   async function prepare(request: PoolRequest, answer: PoolResponse, coming: readonly string[], rest: () => Promise<unknown>, signal: AbortSignal) {
-    const pool = { nodes: answer.songs, edges: answer.edges, relations: answer.relations ?? [], listenCounts: answer.listenCounts };
+    const pool = { nodes: answer.songs, edges: answer.edges, relations: answer.relations ?? [], listenCounts: answer.listenCounts, prior: answer.prior };
     const dataset = answer.genre?.songs.length ? withGenreSongs(pool, answer.genre) : pool;
     const feedback = { ...NO_FEEDBACK, removed: request.removed ?? [] };
     const { recommendations } = createRecommender(dataset).recommend(request.taste, request.history, DEFAULT_SETTINGS, feedback, request.genre ?? null);
@@ -686,6 +687,8 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     }
     const more = request.genre ? await moreOf(request.genre) : null;
     if (deadline.aborted) degraded = true;
+    const prior = catalog.model && catalog.ranking
+      ? priorOf(catalog.ranking, catalog.model, { songs, more: more?.songs ?? [], edges: more ? [...edges, ...more.edges] : edges, listenCounts: { ...listenCounts, ...more?.listenCounts }, influence, latest: heard }) : null;
 
     const worthAsking = (ids: readonly string[]) => [...new Set(ids)].filter((id) => !cached(id) || stale.includes(id));
     const forLearned = worthAsking(learnedIn).slice(0, LEARNED_LISTS);
@@ -699,7 +702,7 @@ export function createPoolService(catalog: Catalog, observe?: PoolObserver): Poo
     });
 
     const response = {
-      songs, edges, relations, listenCounts, missing: missingHeard, pendingArtists, degraded,
+      songs, edges, relations, listenCounts, ...(prior ? { prior } : {}), missing: missingHeard, pendingArtists, degraded,
       ...(removed.length ? { removed } : {}), ...(more ? { genre: more } : {}),
     };
     return { response, later };

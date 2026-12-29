@@ -22,6 +22,9 @@
 | 5 | `python3 ml/train.py --seeds 1 2 3` | 정한 설정으로 세 번 학습한다 | 약 13분 |
 | 6 | `python3 ml/check.py` | 벡터까지 모두 확인하고 가까운 노래를 보여 준다 | 1분 안 |
 | 7 | `node ml/export.ts` | 앱이 읽는 모델 파일을 만든다 | 몇 초 |
+| 8 | `python3 ml/ranking_cases.py` | 조각 4~7의 사람으로 5곡 고르기를 배울 문제를 만든다 | 약 25초 |
+| 9 | `node ml/eval/rank.ts --cases=ml/data/ranking --split=train --world=live --out=train-live` | 노래마다 신호를 뽑는다. val은 `--cases=ml/data --split=val --out=val-live` | 약 1분 |
+| 10 | `python3 ml/rank.py cv`, `check`, `export linear 0.01 2` | 비교하고, 앱이 읽는 `server/data/ranking.json`을 만든다 | 약 1분 |
 
 설정을 다시 고르려면 `python3 ml/train.py --search`(약 25분)를 실행하고, 가장 좋은 값을 `train.py`의 `CHOSEN`에 적는다. `val` 문제만 쓴다. `test`는 보지 않는다.
 

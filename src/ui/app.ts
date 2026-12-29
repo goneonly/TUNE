@@ -732,7 +732,7 @@ export function startApp(root: HTMLElement, api: Api): void {
   }
   window.addEventListener('pageshow', stays);
 
-  const datasetOf = (pool: PoolResponse) => ({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations });
+  const datasetOf = (pool: PoolResponse) => ({ nodes: pool.songs, edges: pool.edges, listenCounts: pool.listenCounts, relations: pool.relations, prior: pool.prior });
 
   /** Makes the pool the one that everything is calculated from, with the genres that were asked about before. False when it cannot be used. */
   function install(pool: PoolResponse, kept: Kept): boolean {

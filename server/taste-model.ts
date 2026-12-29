@@ -7,12 +7,17 @@ import { PER_ARTIST } from './config.ts';
 export interface TasteModel {
   songs: number;
   has(id: string): boolean;
+  /** Nearness to the average of these songs (id -> weight); null when none of them was learned. */
+  nearTo(songs: Iterable<readonly [string, number]>): Nearness | null;
   /**
    * The songs nearest to the average of the listens (id -> weight), best first, at most `most`; well-known songs a little earlier. Never one of the
    * listens or of `closed`, one song per title and artist, PER_ARTIST per artist. Empty when none of the listens was learned.
    */
   find(listens: ReadonlyMap<string, number>, closed: ReadonlySet<string>, most: number, popular: number): string[];
 }
+
+/** How near a song is to a mix of songs, -1..1; undefined for a song that was not learned. */
+export type Nearness = (id: string) => number | undefined;
 
 export interface ModelRow { id: string; vector: ArrayLike<number>; artist: number; key: number; listens: number; fit: boolean }
 
@@ -69,18 +74,34 @@ export function openModel(file: Buffer): TasteModel {
     return sum === 0 ? 0 : 1 / Math.sqrt(sum);
   });
 
+  /** The average of these songs, length 1. */
+  const averageOf = (songs: Iterable<readonly [string, number]>): Float32Array | null => {
+    const want = new Float64Array(dim);
+    for (const [id, weight] of songs) {
+      const row = index.get(id);
+      if (row !== undefined) for (let k = 0; k < dim; k++) want[k]! += weight * scale[row]! * values[row * dim + k]!;
+    }
+    const length = Math.hypot(...want);
+    return length === 0 ? null : Float32Array.from(want, (x) => x / length);
+  };
+
   return {
     songs: n,
     has: (id) => index.has(id),
-    find(heard, closed, limit, popular) {
-      const want = new Float64Array(dim);
-      for (const [id, weight] of heard) {
+    nearTo(songs) {
+      const near = averageOf(songs);
+      if (!near) return null;
+      return (id) => {
         const row = index.get(id);
-        if (row !== undefined) for (let k = 0; k < dim; k++) want[k]! += weight * scale[row]! * values[row * dim + k]!;
-      }
-      const length = Math.hypot(...want);
-      if (length === 0) return [];
-      const near = Float32Array.from(want, (x) => x / length);
+        if (row === undefined || scale[row] === 0) return undefined;
+        let dot = 0;
+        for (let k = 0; k < dim; k++) dot += near[k]! * values[row * dim + k]!;
+        return dot * scale[row]!;
+      };
+    },
+    find(heard, closed, limit, popular) {
+      const near = averageOf(heard);
+      if (!near) return [];
       const order: { row: number; value: number }[] = [];
       for (let row = 0; row < n; row++) {
         if (!fit[row]) continue;

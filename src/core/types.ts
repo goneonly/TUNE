@@ -75,6 +75,9 @@ export const RELATION_KINDS = ['artist', 'member', 'similar'] as const;
 export type RelationKind = (typeof RELATION_KINDS)[number];
 /** The value of a line from a relation of strength 1, next to tag similarity (0..1). */
 export const RELATION_WEIGHT: Readonly<Record<RelationKind, number>> = { artist: 0.6, member: 0.5, similar: 0.5 };
+/** The score of a song becomes score ^ power * factor; a song without a factor has 1. All of them are above 0. */
+export interface Prior { power: number; factors: Record<string, number> }
+
 /**
  * A relation between the artists of two songs, made by the server. source < target, 0 < strength <= 1.
  * It counts only for a pair where at least one of the two songs has no co-listen line.
@@ -96,6 +99,8 @@ export interface Dataset {
   listenCounts?: Record<string, number>;
   /** Artist relations (Relation). Without them the graph is exactly what it was. */
   relations?: Relation[];
+  /** What was learned about how well each song fits this person (server/ranking.ts). Without it nothing changes. */
+  prior?: Prior;
   /** What a model learned about pairs of these songs (docs/impl/dl). Without it the graph is exactly what it was. */
   learned?: Learned;
 }
@@ -167,6 +172,8 @@ export interface Breakdown {
    * from is a listened song, or ME for the sign-up taste.
    */
   combined: { value: number; shares: { from: string; share: number }[] };
+  /** The learned factor on the combined score (Prior), only when there is one for these listens; combined.value is without it. */
+  learned?: number;
   /** (5) finalScore = relevance - penalty; similarTo is the pick that caused the penalty. */
   diversity: { relevance: number; penalty: number; similarTo: string | null; finalScore: number };
   /** (6) Set only when the user's adjustments (Feedback) changed this song's score or rank. */

@@ -10,7 +10,7 @@ import { inGenre } from './taste.ts';
 import { growTree } from './tree.ts';
 import type { Start } from './tree.ts';
 import { FEEDBACK, ME, NO_FEEDBACK } from './types.ts';
-import type { Breakdown, Feedback, Recommendation, Result, Settings, TasteSong, TreeNode } from './types.ts';
+import type { Breakdown, Feedback, Prior, Recommendation, Result, Settings, TasteSong, TreeNode } from './types.ts';
 
 const TASTE_GAIN = 2; // g
 const MAX_STEPS = 200;
@@ -79,11 +79,13 @@ function walkScores(moves: readonly Step[][], start: ReadonlyMap<number, number>
  * history must already be clean (see cleanHistory). signUp is the taste vector behind tasteSongs.
  * feedback: the user's adjustments of earlier recommendations (live catalog docs 14).
  * genre: recommends only songs of this genre; every score stays what it is without it.
+ * prior: what was learned about the songs (Dataset.prior). observe: lets the training look at the scores before that.
  * artistOf: the main artist of a song; when given, no artist gets more than PICKS_PER_ARTIST places as long as there are others.
  */
 export function recommend(
   graph: Graph, signUp: TagVector, tasteSongs: TasteSong[], history: readonly string[], settings: Settings,
   feedback: Feedback = NO_FEEDBACK, genre: GenreId | null = null, artistOf: ((id: string) => string) | null = null,
+  prior: Prior | null = null, observe: ((scores: ReadonlyMap<string, number>) => void) | null = null,
 ): Result {
   const { alpha, d, lambda } = settings;
   const { ids, index } = graph;
@@ -125,7 +127,11 @@ export function recommend(
     for (const b of start.keys()) seedWalk[b] = 0;
   }
   const penalty = ids.map((id) => lossFactor(fb, id));
-  const combined = ids.map((_, b) => penalty[b]! * ((1 - s) * base[b]! + s * seedWalk[b]!));
+  const walked = ids.map((_, b) => (1 - s) * base[b]! + s * seedWalk[b]!);
+  observe?.(new Map(ids.map((id, b) => [id, walked[b]!])));
+  // What the user took back counts in full, whatever was learned.
+  const factor = (b: number) => prior?.factors[ids[b]!] ?? 1;
+  const combined = walked.map((value, b) => penalty[b]! * (prior ? value ** prior.power * factor(b) : value));
 
   // The tree shows ME, the taste and the listens: the feedback start is not drawn.
   const starts = new Map<number, Start>();
@@ -178,7 +184,8 @@ export function recommend(
         link: linkAbove(graph, tree, id),
         tasteMultiplier: tasteMultiplier[b]!,
         walk: { from: parts[0]!.from, value: parts[0]!.walk },
-        combined: { value: combined[b]!, shares },
+        combined: { value: penalty[b]! * walked[b]!, shares },
+        ...(prior ? { learned: factor(b) } : {}),
         diversity,
       };
       if (fb.raw > 0) {
