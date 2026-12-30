@@ -83,6 +83,19 @@ describe('search', () => {
     expect(found.artists[0]!.id).toBe(aid(1)); // the one with songs stays
   });
 
+  it('artists list for sign-up: an artist of mainly this genre before a better known one that is a little of it', async () => {
+    const t = setup();
+    addSong(t.world, 1, 1, { artistTags: [{ tag: 'jazz', count: 9 }, { tag: 'pop', count: 5 }, { tag: 'blues', count: 2 }], listens: 5000 });
+    addSong(t.world, 2, 2, { artistTags: [{ tag: 'blues', count: 9 }], listens: 1000 });
+    addSong(t.world, 3, 3, { artistTags: [{ tag: 'blues', count: 9 }], listens: 100 });
+    await t.clock.until(t.catalog.loadSongs([1, 2, 3].map(sid), 'user'));
+    await t.clock.until(t.catalog.loadListens([1, 2, 3].map(sid), 'user'));
+    const search = createSearch(t.catalog);
+    expect(search.artists({ blues: 1 }, 3).artists.map((a) => a.id)).toEqual([2, 1, 3].map(aid)); // still before one that few know
+    expect(search.artists({ jazz: 1 }, 3).artists[0]!.id).toBe(aid(1));
+    expect(search.artists({}, 3).artists.map((a) => a.id)).toEqual([1, 2, 3].map(aid));
+  });
+
   it('artists list for sign-up: the chosen genres first, then by listens', async () => {
     const t = setup();
     addSong(t.world, 1, 1, { artistTags: [{ tag: 'jazz', count: 5 }], listens: 10 });

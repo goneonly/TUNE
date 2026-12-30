@@ -63,3 +63,12 @@ node ml/export.ts --data=ml/data/kr
 - 사람이 적다(기록이 있는 사람 약 1,800명). 문제는 val 250개, test 362개다.
 - 태그가 있는 노래는 절반이다. 샘플 묶음에 가수가 5,549명만 있기 때문이다.
 - 한국 노래(2,084곡)는 적게 세었다. 나라를 모르는 가수의 영어 제목 노래는 `OTHER`로 남는다(예: aespa, NewJeans의 많은 노래).
+
+## 한국 가수의 인기곡 파일
+
+검색에서 바로 보여 주는 `server/data/famous.json`을 다시 만든다(설계 문서 32장). 받아 둔 조각이 있어야 하고, 두 번째 명령은 ListenBrainz에 물어 몇 분 걸린다.
+
+```bash
+python3 ml/famous.py 0 12
+node scripts/collect-famous.ts
+```

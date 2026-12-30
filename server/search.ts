@@ -8,6 +8,7 @@ import { createArtistList } from './artist-list.ts';
 import { fameOf } from './catalog.ts';
 import type { Catalog } from './catalog.ts';
 import { TTL } from './config.ts';
+import type { FamousSongs } from './famous.ts';
 import type { ArtistHit, RecordingHit } from './sources.ts';
 import { genresFromTags, searchWords } from './db.ts';
 import { coverKnown } from './covers.ts';
@@ -98,8 +99,31 @@ export interface SearchService {
   relatedArtists(artistId: string, signal?: AbortSignal): Promise<ArtistsResponse>;
 }
 
-export function createSearch(catalog: Catalog): SearchService {
+/** The place of each shipped song of an artist (famous.ts), best known first. */
+type Hits = ReadonlyMap<string, number>;
+
+export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchService {
   const { db } = catalog;
+
+  /**
+   * Stores the shipped songs of the artist that the query is, before the store is searched; also of one that stands in it by a name in Hangul
+   * ("에픽하이 fly"), or in Latin letters beside a title of it ("yellow coldplay", but not the band Love for "love story").
+   * When the query is such an artist: the place of each of its shipped songs, best known first. They need no waiting then.
+   */
+  function bringFamous(q: string): Hits | null {
+    if (!famous) return null;
+    const whole = plain(q);
+    const one = ONE_LETTER.get(whole);
+    const ids = one ? [one.id] : famous.named(artistNamesOf(whole));
+    const tokens = q.trim().split(/\s+/);
+    const parts = [1, 2, 3].filter((n) => n < tokens.length)
+      .flatMap((n) => [[tokens.slice(0, n), tokens.slice(n)], [tokens.slice(-n), tokens.slice(0, -n)]])
+      .map((pair) => pair.map((words) => plain(words.join(''))) as [string, string]).filter(([name]) => [...name].length >= 2)
+      .flatMap(([name, title]) => famous.named(artistNamesOf(name)).filter((id) => /\p{Script=Hangul}/u.test(name) || famous.sings(id, title)));
+    for (const id of new Set([...ids, ...parts])) famous.bring(db, id);
+    const hits = ids.flatMap((id) => famous.songs(id));
+    return hits.length > 0 ? new Map(hits.map((song, i) => [song.id, i])) : null;
+  }
 
   /**
    * The outside answer for a query: stored for TTL.search, else asked for (user first) and stored. When asking fails,
@@ -156,7 +180,7 @@ export function createSearch(catalog: Catalog): SearchService {
    * (unless the query asks for them); then the exact title (once the artist's words are set aside); then songs whose
    * artist holds the words of the query that the title does not; then the title that starts with it, then more listens.
    */
-  function rankSongs(q: string, rows: SongRow[], alternative: string | null, intent: string, heard: readonly string[] = []): SongBrief[] {
+  function rankSongs(q: string, rows: SongRow[], alternative: string | null, intent: string, heard: readonly string[] = [], hits: Hits | null = null): SongBrief[] {
     const typed = plain(q);
     const forms = [q, ...(alternative ? [alternative] : [])].map((form) => ({ whole: plain(form), words: searchWords(form) }));
     const keyOf = (row: SongRow) => {
@@ -181,9 +205,10 @@ export function createSearch(catalog: Catalog): SearchService {
       const sound = heard.indexOf(row.id);
       return [sound < 0 ? heard.length : sound, first ? 0 : 1, ...best!];
     };
-    const fame = fameOf(rows);
+    const value = fameOf(rows, hits !== null);
+    const place = (row: SongRow) => hits?.get(row.id) ?? hits?.size ?? 0;
     const ordered = rows.map((row) => ({ row, key: keyOf(row) })).sort((a, b) => {
-      return compareKeys(a.key, b.key) || fame(b.row) - fame(a.row) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1);
+      return compareKeys(a.key, b.key) || place(a.row) - place(b.row) || value(b.row) - value(a.row) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1);
     });
     const seen = new Set<string>();
     const result: SongBrief[] = [];
@@ -225,14 +250,14 @@ export function createSearch(catalog: Catalog): SearchService {
     (ONE_LETTER.has(plain(q)) ? { ...evidence, artist: Math.max(evidence.artist, evidence.song) } : evidence);
 
   /** The songs in the order of what the query is for, and what speaks for it. */
-  function songsFor(q: string, rows: SongRow[], alternative: string | null) {
+  function songsFor(q: string, rows: SongRow[], alternative: string | null, hits: Hits | null = null) {
     const evidence = weighed(q, evidenceOf(q, rows, artistsNamed(plain(q)).length > 0));
     // What was typed says it all, or titles hold it as it is: no guess by the sound.
     const clear = evidence.both || evidence.song || evidence.artist || evidence.songStart;
     const heard = clear ? null : bySound(q);
     if (heard) evidence[heard.reading] = Math.max(1, heard.rows[0]!.listens ?? 0);
     const all = heard ? [...new Map([...heard.rows, ...rows].map((row) => [row.id, row])).values()] : rows;
-    return { songs: rankSongs(q, all, alternative, readIntent(evidence).intent, heard?.rows.map((row) => row.id)), ...told(evidence) };
+    return { songs: rankSongs(q, all, alternative, readIntent(evidence).intent, heard?.rows.map((row) => row.id), hits), ...told(evidence) };
   }
 
   /** The ways to read a query as an artist that is known by exactly this name and a title: "비 깡", "하입보이 뉴진스", "뉴진스하입보이". */
@@ -283,6 +308,7 @@ export function createSearch(catalog: Catalog): SearchService {
   async function search(typed: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse> {
     const q = withLatinTitle(typed);
     if (!worthSearching(q, mode)) return { songs: [], artists: [] };
+    const famousHere = bringFamous(q);
     // A known Korean artist name is asked for by its name in Latin letters; what is stored is searched with both.
     // A title and an artist without a space between them are looked for as two words. The services are asked that way only when
     // it is sure ("goosebumps" is no song of Goose): a long Korean name, or a stored song that fits.
@@ -316,7 +342,7 @@ export function createSearch(catalog: Catalog): SearchService {
       .filter((row) => !midWord(row.name))
       .map((row) => ({ ...row, remote: 0 }));
     if (mode === 'local') {
-      return { ...songsFor(q, localSongs(q, english), english), artists: rankArtists(q, localArtists) };
+      return { ...songsFor(q, localSongs(q, english), english, famousHere), artists: rankArtists(q, localArtists) };
     }
     if (mode === 'songs') {
       let rows = localSongs(q, english);
@@ -327,7 +353,8 @@ export function createSearch(catalog: Catalog): SearchService {
         db.addNamedSongs(hits);
         // Only now, so that the artist search, which asks the same service, went out before it.
         if (exact[0]) {
-          await within(catalog.completeArtist(exact[0].id), HITS_WAIT_MS - (performance.now() - started));
+          const hitsHere = catalog.completeArtist(exact[0].id);
+          if (!famousHere) await within(hitsHere, HITS_WAIT_MS - (performance.now() - started));
           rows = localSongs(q, english);
         }
         const ids = new Set(rows.map((row) => row.id));
@@ -340,7 +367,7 @@ export function createSearch(catalog: Catalog): SearchService {
         // The services are out of reach: what we have stored is the answer.
         if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
       }
-      const answer = songsFor(q, rows, english);
+      const answer = songsFor(q, rows, english, famousHere);
       if (answer.evidence?.both || answer.evidence?.song || answer.evidence?.artist || answer.evidence?.songStart) return { ...answer, artists: [] };
       // An artist is named and the rest fits no stored song: with the artist's best known songs at hand it may.
       const [named] = artistAndTitle(q);
@@ -378,10 +405,20 @@ export function createSearch(catalog: Catalog): SearchService {
   }
 
   async function artistSongs(artistId: string, signal?: AbortSignal): Promise<SongBrief[]> {
-    const ids = await catalog.topSongs(artistId, ARTIST_SONGS, 'user', signal, true);
+    famous?.bring(db, artistId);
+    const hits = (famous?.songs(artistId) ?? []).slice(0, ARTIST_SONGS).map((song) => song.id);
+    // As many shipped songs as are shown: nothing to ask or wait for.
+    const others = hits.length < ARTIST_SONGS ? await catalog.topSongs(artistId, ARTIST_SONGS, 'user', signal, true) : [];
     void catalog.completeArtist(artistId);
-    const rows = db.getSongs(ids);
-    return ids.flatMap((id) => (rows.has(id) ? [brief(rows.get(id)!)] : []));
+    const rows = db.getSongs([...hits, ...others]);
+    const seen = new Set<string>();
+    return [...hits, ...others].flatMap((id) => {
+      const row = rows.get(id);
+      const title = row && plainTitle(row.title);
+      if (!row || !title || seen.has(title)) return [];
+      seen.add(title);
+      return [brief(row)];
+    }).slice(0, ARTIST_SONGS);
   }
 
   const withSmall = createArtistList(catalog);
@@ -394,13 +431,21 @@ export function createSearch(catalog: Catalog): SearchService {
       const fit = wanted.reduce((sum, genre) => sum + (own.includes(genre) ? genres[genre]! : 0), 0);
       return { row, fit, own };
     });
-    all.sort((a, b) => b.fit - a.fit || b.row.listens - a.row.listens || (a.row.name < b.row.name ? -1 : a.row.name > b.row.name ? 1 : 0)
-      || (a.row.id < b.row.id ? -1 : 1));
+    // The genres of an artist stand in the order of how much they are its own. Its listens count for the first one in full, for the second
+    // a quarter, for the third a ninth: Norah Jones, a little blues as well, does not stand before Muddy Waters.
+    const known = ({ row, own }: (typeof all)[number], among: readonly GenreId[]) => {
+      const place = own.findIndex((genre) => among.includes(genre));
+      return row.listens / (place + 1 || 1) ** 2;
+    };
+    const order = (among: readonly GenreId[]) => (a: (typeof all)[number], b: (typeof all)[number]) =>
+      b.fit - a.fit || known(b, among) - known(a, among) || b.row.listens - a.row.listens || (a.row.name < b.row.name ? -1 : a.row.name > b.row.name ? 1 : 0)
+      || (a.row.id < b.row.id ? -1 : 1);
+    all.sort(order(wanted));
     // Artists that fit come first; the rest follow by listens, so a short list is filled up.
     if (wanted.length < 2) return { artists: all.slice(0, limit).map(({ row }) => artistBrief(row)) };
     // One line per chosen genre in the order above; a genre of strength 2 gives two artists a round, strength 1 one.
     // An artist that fits several genres stands in several lines (and comes early in each, by its fit) but is taken once.
-    const lines = wanted.map((genre) => ({ genre, items: all.filter((x) => x.own.includes(genre)), next: 0 }));
+    const lines = wanted.map((genre) => ({ genre, items: all.filter((x) => x.own.includes(genre)).sort(order([genre])), next: 0 }));
     const taken = new Set<string>();
     const out: typeof all = [];
     let moved = true;

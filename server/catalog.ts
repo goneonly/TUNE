@@ -141,13 +141,19 @@ function createBatchLoader(size: number, fetchBatch: (batch: string[], priority:
 }
 
 /**
- * How well known these songs are, to put them in order: by how many people listened to them, not how often. A few very busy fans make a side track
- * look bigger than a hit (BTS: "2.0" has more listens than Dynamite, and a third of its listeners). By listens while some are not known.
+ * How well known a song is: by how many people listened to it, and a little by how often. Listens alone put a side track of a few very busy fans
+ * first (BTS: "2.0" before Dynamite); listeners alone put the first tracks of an album before its hits (Lady Gaga: Boys Boys Boys before Bad Romance).
  */
-export function fameOf(rows: readonly Pick<SongRow, 'listens' | 'listeners'>[]) {
+export const fame = (listens: number, listeners: number) => listens * listeners ** 2;
+
+/**
+ * The value to put these songs in order by: fame, or only the listens while the listeners of some are not known.
+ * best: those that are known are the best known ones (famous.ts), so the others stand behind them.
+ */
+export function fameOf(rows: readonly Pick<SongRow, 'listens' | 'listeners'>[], best = false) {
   // A song that was only just found has neither number yet: it says nothing against the others.
-  const known = rows.every((row) => row.listeners !== null || row.listens === null);
-  return (row: Pick<SongRow, 'listens' | 'listeners'>) => (known ? row.listeners : row.listens) ?? 0;
+  const known = best || rows.every((row) => row.listeners !== null || row.listens === null);
+  return (row: Pick<SongRow, 'listens' | 'listeners'>) => (known ? fame(row.listens ?? 0, row.listeners ?? 0) : row.listens ?? 0);
 }
 
 export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, smallSeeds = {}, artistNames = new Map(), model, ranking, stats = createStats() }: CatalogOptions): Catalog {
@@ -397,8 +403,8 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
       rows = bestPerTitle(db.songsOfArtist(artistId));
     }
     if (byListeners) {
-      const fame = fameOf(rows);
-      rows.sort((a, b) => fame(b) - fame(a) || (b.listens ?? 0) - (a.listens ?? 0) || byIdOrder(a.id, b.id));
+      const value = fameOf(rows);
+      rows.sort((a, b) => value(b) - value(a) || (b.listens ?? 0) - (a.listens ?? 0) || byIdOrder(a.id, b.id));
     }
     return rows.slice(0, count).map((row) => row.id);
   }
