@@ -37,6 +37,8 @@ export interface UpstreamOptions {
   sleep?: Sleep;
   /** One line per answer: host, status and duration. Never the query or an id. */
   log?: (line: string) => void;
+  /** How long an answer may take; TIMEOUT_MS when left out. Only for scripts that nobody waits for. */
+  timeoutMs?: number;
   userAgent?: string;
   /** The most requests of each kind that wait for one host; one more fails at once as busy. No limit when left out. */
   maxWaiting?: Readonly<Record<Priority, number>>;
@@ -198,7 +200,7 @@ export function createUpstream(options: UpstreamOptions = {}): Upstream {
     entry.controller = controller;
     const stopTimer = new AbortController();
     let timedOut = false;
-    void sleep(TIMEOUT_MS, stopTimer.signal).then(() => {
+    void sleep(options.timeoutMs ?? TIMEOUT_MS, stopTimer.signal).then(() => {
       if (!stopTimer.signal.aborted) { timedOut = true; controller.abort(); }
     });
     const started = now();

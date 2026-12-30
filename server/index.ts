@@ -16,6 +16,7 @@ import { createPoolService } from './pool.ts';
 import { createPreviewService } from './preview.ts';
 import { createApi, createStatic } from './routes.ts';
 import { createSearch } from './search.ts';
+import { loadFamous } from './famous.ts';
 import { loadRanking } from './ranking.ts';
 import { artistNamesOf } from './same-artist.ts';
 import { smallSeedsOf } from './small-seeds.ts';
@@ -54,7 +55,7 @@ cache.check();
 console.log(cache.summary());
 const stopCache = cache.start();
 const handleApi = createApi({
-  catalog, search: createSearch(catalog), pool: createPoolService(catalog), preview: site.previews ? createPreviewService({ db, upstream, stats }) : undefined,
+  catalog, search: createSearch(catalog, loadFamous(fileURLToPath(new URL('./data/famous.json', import.meta.url)))), pool: createPoolService(catalog), preview: site.previews ? createPreviewService({ db, upstream, stats }) : undefined,
   covers, cache, site, connect: createConnectService({ catalog, upstream }), recaps: createRecapService({ catalog, upstream }),
 });
 
