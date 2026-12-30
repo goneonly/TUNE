@@ -2,8 +2,8 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { cleanSmall, ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY } from '../src/core/index.ts';
-import type { EraId, GenreId, Strength, Taste } from '../src/core/index.ts';
+import { cleanSmall, ERAS, GENRES, MAX_ARTISTS, MAX_FEEDBACK, MAX_HISTORY, SMALL_GENRES } from '../src/core/index.ts';
+import type { EraId, GenreId, SmallGenreId, Strength, Taste } from '../src/core/index.ts';
 import { ID_PATTERN, MAX_FILE_TRACKS, MAX_TRACK_NAME, RECAP_PERIODS, USER_PATTERN } from '../src/api/types.ts';
 import type { ApiErrorBody, NamedTrack, PoolRequest, RecapPeriod, SearchMode } from '../src/api/types.ts';
 import type { CacheKeeper } from './cache.ts';
@@ -32,6 +32,7 @@ class HttpError extends Error {
 }
 
 const GENRE_IDS = new Set<string>(GENRES.map(({ id }) => id));
+const SMALL_IDS = new Set<string>(SMALL_GENRES.map(({ id }) => id));
 const ERA_IDS = new Set<string>(ERAS.map(({ id }) => id));
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -146,6 +147,14 @@ function parseGenreQuery(value: string | null): Taste['genres'] {
   return genres;
 }
 
+/** Small genres by name, with commas between them. Known ones below a genre that is not chosen are left out, as in a taste. */
+function parseSmallQuery(value: string | null, genres: Taste['genres']): SmallGenreId[] {
+  if (value === null || value === '') return [];
+  const names = value.split(',');
+  if (!names.every((name) => SMALL_IDS.has(name))) throw bad('bad_genre', '알 수 없는 장르예요.');
+  return cleanSmall(names, (big) => genres[big] !== undefined);
+}
+
 export interface Services {
   catalog: Catalog; search: SearchService; pool: PoolService; preview?: PreviewService; covers?: CoverService; cache?: CacheKeeper;
   connect?: ConnectService; recaps?: RecapService; site?: Site; limiter?: Limiter; company?: Company;
@@ -218,10 +227,11 @@ export function createApi({ catalog, search, pool, preview, covers, cache, conne
     if (path === '/api/artists') {
       need('GET');
       const genres = parseGenreQuery(url.searchParams.get('genres'));
+      const small = parseSmallQuery(url.searchParams.get('small'), genres);
       const raw = url.searchParams.get('limit');
       const limit = raw === null ? 60 : /^\d{1,3}$/.test(raw) ? Number(raw) : 0;
       if (limit < 1 || limit > 120) throw bad('bad_limit', '개수는 1에서 120 사이여야 해요.');
-      return send(res, 200, search.artists(genres, limit));
+      return send(res, 200, search.artists(genres, limit, small));
     }
     const related = /^\/api\/artists\/([^/]+)\/similar$/.exec(path);
     if (related) {

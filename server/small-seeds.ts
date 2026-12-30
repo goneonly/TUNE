@@ -5,7 +5,7 @@ import { MIN_RICH_LIST, SMALL_FILL } from './config.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 
 /** The tag against the most used one of the same list: 0..1. A tag that only one person gave says less. */
-const shareOf = (tags: StoredTags['artist'], name: string) => {
+export const shareOf = (tags: StoredTags['artist'], name: string) => {
   const count = tags.find((t) => t.tag === name)?.count ?? 0;
   return count >= 1 ? (count / Math.max(...tags.map((t) => t.count))) * (count >= 2 ? 1 : ONE_VOTE) : 0;
 };

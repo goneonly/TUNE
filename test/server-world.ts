@@ -16,7 +16,7 @@ export interface WorldSong {
   id: string; title: string; artist: string; artists: { id: string; name: string }[];
   tags?: { tag: string; count: number; genre_mbid?: string }[];
   artistTags?: { tag: string; count: number; genre_mbid?: string }[];
-  date?: string; area?: string; listens?: number | null;
+  date?: string; area?: string; listens?: number | null; listeners?: number;
   /** The album (release) ④ names, and its year. */
   album?: string; year?: number;
   /** ④'s Cover Art Archive fields of the release, and the length in ms. */
@@ -99,7 +99,7 @@ export function handlerOf(world: World) {
       const ids = (body as { recording_mbids: string[] }).recording_mbids;
       if (ids.length === 0) return statusReply(400);
       return jsonReply(ids.map((id) => ({
-        recording_mbid: id, total_listen_count: world.songs.get(id)?.listens ?? null, total_user_count: null,
+        recording_mbid: id, total_listen_count: world.songs.get(id)?.listens ?? null, total_user_count: world.songs.get(id)?.listeners ?? null,
       })));
     }
     if (url.includes('/similar-artists/')) {

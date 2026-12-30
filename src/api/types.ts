@@ -1,6 +1,6 @@
 // The contract between the server (server/) and the screen (src/ui, src/api/client.ts): design doc 5.3 and 7.1.
 // Plain data only, so that both sides, and Node's type stripping, can import it. Do not add behaviour here.
-import type { CoListen, Evidence, GenreId, GenreSongs, Recap, Prior, Relation, Song, Taste } from '../core/index.ts';
+import type { CoListen, Evidence, GenreId, GenreSongs, Recap, Prior, Relation, SmallGenreId, Song, Taste } from '../core/index.ts';
 
 /** Every song and artist id is a MusicBrainz UUID; the server answers 400 `bad_id` to anything else. */
 export const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -31,8 +31,12 @@ export type SearchMode = 'local' | 'songs' | 'artists';
 /** evidence: what speaks for a song, an artist or both (core/intent.ts); the screen orders the two groups by it. Left out by old servers. */
 export interface SearchResponse { songs: SongBrief[]; artists: ArtistBrief[]; evidence?: Evidence }
 
-/** GET /api/artists?genres=jazz:2,kpop:1&limit=<1-120, default 60>: artists for the sign-up screen. */
-export interface ArtistsResponse { artists: ArtistBrief[] }
+/**
+ * GET /api/artists?genres=jazz:2,kpop:1&small=bebop,cool%20jazz&limit=<1-120, default 60>: artists for the sign-up screen.
+ * small: chosen small genres, left out without any. fitting: only with small genres; so many artists at the front were chosen for them
+ * and for the big genres without one, whatever their own big genres are.
+ */
+export interface ArtistsResponse { artists: ArtistBrief[]; fitting?: number }
 // GET /api/artists/<id>/similar answers with ArtistsResponse too: at most 24 artists to show beside a chosen one, best first.
 // GET /api/artists/<id>/songs answers with SongBrief[] (the artist's 10 most listened songs).
 // POST /api/warm { artists: string[] } answers 202 without a body.
@@ -72,7 +76,7 @@ export interface PoolResponse {
 /** What src/ui talks to. src/api/client.ts calls the server; tests give a fake. A rejected promise is an ApiError or an AbortError. */
 export interface Api {
   search(q: string, mode: SearchMode, signal: AbortSignal): Promise<SearchResponse>;
-  artists(genres: Taste['genres'], signal: AbortSignal): Promise<ArtistsResponse>;
+  artists(genres: Taste['genres'], signal: AbortSignal, small?: readonly SmallGenreId[]): Promise<ArtistsResponse>;
   artistSongs(id: string, signal: AbortSignal): Promise<SongBrief[]>;
   /** GET /api/artists/<id>/similar. Optional so that fakes without it still fit; the sign-up then shows no related artists. */
   similarArtists?(id: string, signal: AbortSignal): Promise<ArtistsResponse>;

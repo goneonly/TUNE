@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { mainArtist, plain, plainTitle } from '../scripts/select.mjs';
 import type { ArtistBrief, ArtistsResponse, SearchMode, SearchResponse, SongBrief } from '../src/api/types.ts';
 import { GENRES, readIntent } from '../src/core/index.ts';
-import type { Evidence, GenreId, Taste } from '../src/core/index.ts';
+import type { Evidence, GenreId, SmallGenreId, Taste } from '../src/core/index.ts';
+import { createArtistList } from './artist-list.ts';
+import { fameOf } from './catalog.ts';
 import type { Catalog } from './catalog.ts';
 import { TTL } from './config.ts';
 import type { ArtistHit, RecordingHit } from './sources.ts';
@@ -22,6 +24,8 @@ const ARTIST_SONGS = 10;
 /** Artists offered beside a chosen one at sign-up, and how long the screen waits for the outside service before the genre decides. */
 const RELATED_ARTISTS = 24;
 export const RELATED_WAIT_MS = 2000;
+/** The songs of an artist that is searched for the first time wait for its best known ones no longer than this, counted from the question. */
+export const HITS_WAIT_MS = 2000;
 /** So many titles at most are compared by their sound, and so many of the closest are shown. */
 const SOUND_TITLES = 20_000;
 const SOUND_SHOWN = 3;
@@ -88,7 +92,8 @@ export function searchKey(mode: 'songs' | 'artists', query: string): string {
 export interface SearchService {
   search(q: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse>;
   artistSongs(artistId: string, signal?: AbortSignal): Promise<SongBrief[]>;
-  artists(genres: Taste['genres'], limit: number): ArtistsResponse;
+  /** small: chosen small genres below the chosen big ones; their artists go first (artist-list.ts). */
+  artists(genres: Taste['genres'], limit: number, small?: readonly SmallGenreId[]): ArtistsResponse;
   /** Artists to show beside a chosen one: similar ones by what people listen to, then others of its genres. */
   relatedArtists(artistId: string, signal?: AbortSignal): Promise<ArtistsResponse>;
 }
@@ -176,8 +181,9 @@ export function createSearch(catalog: Catalog): SearchService {
       const sound = heard.indexOf(row.id);
       return [sound < 0 ? heard.length : sound, first ? 0 : 1, ...best!];
     };
+    const fame = fameOf(rows);
     const ordered = rows.map((row) => ({ row, key: keyOf(row) })).sort((a, b) => {
-      return compareKeys(a.key, b.key) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1);
+      return compareKeys(a.key, b.key) || fame(b.row) - fame(a.row) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1);
     });
     const seen = new Set<string>();
     const result: SongBrief[] = [];
@@ -268,6 +274,12 @@ export function createSearch(catalog: Catalog): SearchService {
     found.sort((a, b) => Math.round((a.far - b.far) * 50) || (b.row.listens ?? 0) - (a.row.listens ?? 0) || (a.row.id < b.row.id ? -1 : 1))
       .slice(0, SOUND_SHOWN).map(({ row }) => row);
 
+  /** Waits for work that never fails, but no longer than this. */
+  async function within(work: Promise<void>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(0, ms)); })]).finally(() => clearTimeout(timer));
+  }
+
   async function search(typed: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse> {
     const q = withLatinTitle(typed);
     if (!worthSearching(q, mode)) return { songs: [], artists: [] };
@@ -308,15 +320,21 @@ export function createSearch(catalog: Catalog): SearchService {
     }
     if (mode === 'songs') {
       let rows = localSongs(q, english);
+      const started = performance.now();
       try {
         const hits = await outside<RecordingHit[]>('songs', outsideQuery,
           () => catalog.sources.searchRecordings(outsideQuery, { priority: 'user', signal }));
         db.addNamedSongs(hits);
+        // Only now, so that the artist search, which asks the same service, went out before it.
+        if (exact[0]) {
+          await within(catalog.completeArtist(exact[0].id), HITS_WAIT_MS - (performance.now() - started));
+          rows = localSongs(q, english);
+        }
         const ids = new Set(rows.map((row) => row.id));
         const extra = [...db.getSongs(hits.map((hit) => hit.id)).values()].filter((row) => !ids.has(row.id) && !row.meta_missing)
           .filter((row) => !isOneLetter(q) || readingOf(plain(q), row).songStart);
         rows = [...rows, ...extra];
-        await catalog.loadListens(rows.map((row) => row.id), 'user', signal);
+        await catalog.loadListens(rows.map((row) => row.id), 'user', signal, true);
         rows = [...db.getSongs(rows.map((row) => row.id)).values()];
       } catch {
         // The services are out of reach: what we have stored is the answer.
@@ -354,17 +372,21 @@ export function createSearch(catalog: Catalog): SearchService {
       if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     }
     const artists = rankArtists(q, found);
+    if (artists[0] && isNamed(artists[0], plain(q))) void catalog.completeArtist(artists[0].id);
     // An artist that only the outside service knew counts as well, and so does what the song search has stored meanwhile.
     return { songs: [], artists, ...told(weighed(q, evidenceOf(q, localSongs(q, english), artists.some((a) => isNamed(a, plain(q)))))) };
   }
 
   async function artistSongs(artistId: string, signal?: AbortSignal): Promise<SongBrief[]> {
-    const ids = await catalog.topSongs(artistId, ARTIST_SONGS, 'user', signal);
+    const ids = await catalog.topSongs(artistId, ARTIST_SONGS, 'user', signal, true);
+    void catalog.completeArtist(artistId);
     const rows = db.getSongs(ids);
     return ids.flatMap((id) => (rows.has(id) ? [brief(rows.get(id)!)] : []));
   }
 
-  function artists(genres: Taste['genres'], limit: number): ArtistsResponse {
+  const withSmall = createArtistList(catalog);
+  function artists(genres: Taste['genres'], limit: number, small: readonly SmallGenreId[] = []): ArtistsResponse {
+    if (small.length > 0) return withSmall(artists(genres, Infinity).artists, genres, small, limit);
     // Chosen genres, stronger first, then in the order of GENRES.
     const wanted = GENRES.map(({ id }) => id).filter((id) => genres[id]).sort((a, b) => genres[b]! - genres[a]!);
     const all = db.artistsWithSongs().filter((row) => row.name !== '' && !isPlaceholderArtist(row.name)).map((row) => {

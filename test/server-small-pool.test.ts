@@ -261,7 +261,7 @@ describe('questions for many songs', () => {
     cancel.abort();
     const answers = await t.clock.until(Promise.all([first, ...others]));
     expect(answers.map((answer) => [...answer.keys()])).toEqual([[sid(1)], [sid(2), sid(3)], [sid(3), sid(4)]]);
-    expect(answers[2]!.get(sid(4))).toBe(1004);
+    expect(answers[2]!.get(sid(4))).toMatchObject({ listens: 1004 });
     expect(await gone).toBe('aborted');
     await t.clock.until(later);
     expect(t.callsTo('/popularity/')).toHaveLength(start + 3); // the first left at once, the two together, the background one alone
