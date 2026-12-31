@@ -66,9 +66,13 @@ node ml/export.ts --data=ml/data/kr
 
 ## 한국 가수의 인기곡 파일
 
-검색에서 바로 보여 주는 `server/data/famous.json`을 다시 만든다(설계 문서 32장). 받아 둔 조각이 있어야 하고, 두 번째 명령은 ListenBrainz에 물어 몇 분 걸린다.
+검색에서 바로 보여 주는 `server/data/famous.json`을 다시 만든다(설계 문서 32, 33장). 받아 둔 조각이 있어야 하고, `node` 명령은 ListenBrainz와 MusicBrainz에 묻는다. 끊겨도 이어서 한다.
 
 ```bash
 python3 ml/famous.py 0 12
-node scripts/collect-famous.ts
+node scripts/collect-famous.ts artists
+python3 ml/famous.py 0 12
+node scripts/collect-famous.ts 60
 ```
+
+마지막 명령의 `60`은 이번에 MusicBrainz에서 노래를 채울 한국 가수의 수다. 다시 실행하면 남은 가수를 이어서 한다. 뒤에 가수 id를 쉼표로 이어 쓰면 그 가수부터 한다.

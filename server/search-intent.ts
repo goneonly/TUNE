@@ -48,6 +48,15 @@ const MORE_NAMES: Record<string, string[]> = {
   'Mariah Carey': ['머라이어 캐리'], 'Whitney Houston': ['휘트니 휴스턴'], 'Sam Smith': ['샘 스미스'], 'Post Malone': ['포스트 말론'], 'Olivia Rodrigo': ['올리비아 로드리고'], 'Harry Styles': ['해리 스타일스'], 'One Direction': ['원 디렉션'],
   'Charlie Puth': ['찰리 푸스'], 'Frank Ocean': ['프랭크 오션'],
   Cure: ['The Cure', '더 큐어'],
+  // Artists from Japan and China: written in their own letters, in Latin ones, or both ways from song to song.
+  米津玄師: ['요네즈 켄시', '요네즈 켄지', 'Kenshi Yonezu', 'Yonezu Kenshi'], 'Kenshi Yonezu': ['요네즈 켄시'], YOASOBI: ['요아소비'], Ado: ['아도'], あいみょん: ['아이묭', 'Aimyon'], Aimyon: ['아이묭'], 優里: ['유우리'],
+  藤井風: ['후지이 카제', 'Fujii Kaze'], 'Fujii Kaze': ['후지이 카제'], 'back number': ['백넘버'], Official髭男dism: ['오피셜히게단디즘', '히게단', 'Official Hige Dandism'], 'King Gnu': ['킹누'], RADWIMPS: ['래드윔프스'], imase: ['이마세'],
+  'ずっと真夜中でいいのに。': ['즛토마요', 'ZUTOMAYO'], ZUTOMAYO: ['즛토마요'], ヨルシカ: ['요루시카', 'Yorushika'], Yorushika: ['요루시카'], 宇多田ヒカル: ['우타다 히카루', 'Hikaru Utada', 'Utada Hikaru'], 'Hikaru Utada': ['우타다 히카루'],
+  椎名林檎: ['시이나 링고', 'Sheena Ringo'], Aimer: ['에메'], 'X JAPAN': ['엑스재팬'], 'ONE OK ROCK': ['원오크락', '원 오크 록'], 'BUMP OF CHICKEN': ['범프 오브 치킨'], スピッツ: ['스피츠'], 久石譲: ['히사이시 조', 'Joe Hisaishi'], 'Joe Hisaishi': ['히사이시 조'],
+  山下達郎: ['야마시타 타츠로', 'Tatsuro Yamashita'], 'Tatsuro Yamashita': ['야마시타 타츠로'], 竹内まりや: ['타케우치 마리야', 'Mariya Takeuchi'], 'Mariya Takeuchi': ['타케우치 마리야'], 松原みき: ['마츠바라 미키', 'Miki Matsubara'], 'Miki Matsubara': ['마츠바라 미키'],
+  中島美嘉: ['나카시마 미카'], 安室奈美恵: ['아무로 나미에', 'Namie Amuro'], 浜崎あゆみ: ['하마사키 아유미', 'Ayumi Hamasaki'], Vaundy: ['바운디'], 'Mrs. GREEN APPLE': ['미세스 그린 애플'], 坂本龍一: ['류이치 사카모토', '사카모토 류이치'], 'Ryuichi Sakamoto': ['류이치 사카모토', '사카모토 류이치'],
+  きゃりーぱみゅぱみゅ: ['캬리 파뮤파뮤', 'Kyary Pamyu Pamyu'], サカナクション: ['사카낙션', 'Sakanaction'], sakanaction: ['사카낙션'], DAOKO: ['다오코'], 'tuki.': ['츠키'], 'Creepy Nuts': ['크리피 너츠'], 'SEKAI NO OWARI': ['세카이노 오와리'], Nujabes: ['누자베스'],
+  幾田りら: ['이쿠타 리라'], 青葉市子: ['아오바 이치코', 'Ichiko Aoba'], 'Ichiko Aoba': ['아오바 이치코'], 羊文学: ['히츠지분가쿠', 'Hitsujibungaku'], Hitsujibungaku: ['히츠지분가쿠'], milet: ['미레이'], 周杰倫: ['주걸륜', 'Jay Chou'], 王菲: ['왕페이', 'Faye Wong'],
   // Names that people type without the accents.
   Beyoncé: ['비욘세', 'Beyonce'], Björk: ['비요크', 'Bjork'], 'Sigur Rós': ['시규어 로스', 'Sigur Ros'], 'Céline Dion': ['셀린 디온', 'Celine Dion'], 'Michael Bublé': ['마이클 부블레', 'Michael Buble'], Måneskin: ['모네스킨', 'Maneskin'], ROSALÍA: ['로살리아', 'Rosalia'],
   Motörhead: ['Motorhead'], Röyksopp: ['Royksopp'], 'Mötley Crüe': ['Motley Crue'], 'José González': ['Jose Gonzalez'], 'José Feliciano': ['Jose Feliciano'], 'Ólafur Arnalds': ['Olafur Arnalds'], Tiësto: ['Tiesto'], 'Sinéad O’Connor': ["Sinead O'Connor"], 'The Marías': ['The Marias'],
@@ -69,6 +78,18 @@ for (const [english, korean] of Object.entries(KOREAN_NAMES)) {
   learn(english, [korean, ...(parts.length <= 2 ? parts : [])]);
 }
 for (const [english, names] of Object.entries(MORE_NAMES)) learn(english, names);
+
+/**
+ * Names in Hangul that come with the shipped songs (famous.ts). They say who the artist is when they are the whole query or stand beside a title, but
+ * nobody chose them one by one and some are everyday words: so a query is not rewritten for them (KOREAN_TO_ENGLISH), and a name from the lists above stays.
+ */
+export function learnNames(name: string, names: readonly string[]): void {
+  const own = plain(name);
+  const usable = names.map(plain).filter((korean) => [...korean].length >= 2 && korean !== own && !KOREAN_TO_ENGLISH.has(korean));
+  if (own === '' || usable.length === 0) return;
+  for (const korean of usable) ALL_ENGLISH.set(korean, [...new Set([...(ALL_ENGLISH.get(korean) ?? []), own])]);
+  ENGLISH_TO_KOREAN.set(own, [...new Set([...(ENGLISH_TO_KOREAN.get(own) ?? []), ...usable])]);
+}
 
 /**
  * Artists known by one letter, with their MusicBrainz id, because others have the same Latin name. The letter counts only when it
@@ -105,7 +126,11 @@ export function namesOfCredit(credit: string): string[] {
 export const artistNameOf = (whole: string) => plain(KOREAN_TO_ENGLISH.get(whole) ?? whole);
 
 /** Every plain name the artist of this query may have in the store: 혁오 is stored in Hangul, credited as "hyukoh". */
-export const artistNamesOf = (whole: string) => [...new Set([whole, artistNameOf(whole), ...(ALL_ENGLISH.get(whole) ?? []), ...(ENGLISH_TO_KOREAN.get(artistNameOf(whole)) ?? [])])];
+export const artistNamesOf = (whole: string) => {
+  const korean = ENGLISH_TO_KOREAN.get(artistNameOf(whole)) ?? [];
+  // TVXQ! is 동방신기, and that is 東方神起 as well.
+  return [...new Set([whole, artistNameOf(whole), ...(ALL_ENGLISH.get(whole) ?? []), ...korean, ...korean.flatMap((name) => (KOREAN_TO_ENGLISH.has(name) ? ALL_ENGLISH.get(name) ?? [] : []))])];
+};
 
 /** A title with only a part of the artist's name on the other side of it: "blinding lights weeknd", "brubeck take five"; not "wonderwall acoustic". */
 export function bothInPart(q: string, row: Pick<SongRow, 'title' | 'artist'>): boolean {
@@ -124,7 +149,8 @@ export function readingOf(whole: string, row: Pick<SongRow, 'title' | 'artist'>)
   const titles = [plain(row.title), plainTitle(row.title)].filter((title) => title !== '');
   const names = namesOfCredit(row.artist);
   const song = titles.includes(whole);
-  const artist = names.includes(whole);
+  // Tohoshinki is credited as 東方神起 as well.
+  const artist = names.some((name) => artistNamesOf(whole).includes(name));
   /** The artist's name at one end of the query, and the title (or, from two letters on, its beginning) is the rest. */
   const both = !song && !artist && names.some((name) => {
     if ([...name].length < 2) return false;

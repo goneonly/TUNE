@@ -5,15 +5,16 @@ import type { ArtistBrief, ArtistsResponse, SearchMode, SearchResponse, SongBrie
 import { GENRES, readIntent } from '../src/core/index.ts';
 import type { Evidence, GenreId, SmallGenreId, Taste } from '../src/core/index.ts';
 import { createArtistList } from './artist-list.ts';
-import { fameOf } from './catalog.ts';
+import { fame, fameOf } from './catalog.ts';
 import type { Catalog } from './catalog.ts';
 import { TTL } from './config.ts';
-import type { FamousSongs } from './famous.ts';
+import { withoutBand } from './famous.ts';
+import type { FamousSong, FamousSongs } from './famous.ts';
 import type { ArtistHit, RecordingHit } from './sources.ts';
 import { genresFromTags, searchWords } from './db.ts';
 import { coverKnown } from './covers.ts';
 import type { ArtistRow, SongRow } from './db.ts';
-import { artistNamesOf, bothInPart, cutOff, evidenceOf, KOREAN_TO_ENGLISH, namesOfCredit, ONE_LETTER, readingOf, withLatinTitle } from './search-intent.ts';
+import { artistNamesOf, bothInPart, cutOff, evidenceOf, KOREAN_TO_ENGLISH, learnNames, namesOfCredit, ONE_LETTER, readingOf, withLatinTitle } from './search-intent.ts';
 import { LONG, SOUND_ALONE, SOUND_ALONE_LONG, SOUND_WITH_ARTIST, soundsLike } from './search-sound.ts';
 import { isPlaceholderArtist, isVariantSong } from './variants.ts';
 
@@ -49,6 +50,7 @@ const compareKeys = (a: readonly number[], b: readonly number[]) => {
 
 // ---- What is worth asking for
 
+const HANGUL = /\p{Script=Hangul}/u;
 const JAMO = /^[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\ud7b0-\ud7ff]$/u;
 const ONE_IS_ENOUGH = /^(?:[\uac00-\ud7a3]|\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana})$/u;
 
@@ -78,8 +80,17 @@ export function withEnglishArtists(q: string): string | null {
   return changed ? out.join(' ') : null;
 }
 
-/** Text of an artist credit that a query word may be found in: the credit, and the Korean names of the artists in it. */
-const artistText = (credit: string) => namesOfCredit(credit).join(' ');
+/** A band stands before the songs of its leader alone when its best known song has so many times the listeners: Bob Marley 12, Tom Petty 1, Selena Gomez 2.5. */
+const BAND_FIRST = 4;
+/** The songs of the artist, then those with the band; the better known first of each where the band is the far better known of the two. */
+function withBand(own: FamousSong[], band: FamousSong[]): FamousSong[] {
+  const best = (songs: FamousSong[]) => Math.max(0, ...songs.map(({ listeners }) => listeners));
+  if (best(band) < BAND_FIRST * best(own)) return [...own, ...band];
+  const [left, right, out] = [[...own], [...band], [] as FamousSong[]];
+  const worth = (song: FamousSong | undefined) => (song ? fame(song.listens, song.listeners) : -1);
+  while (left.length > 0 || right.length > 0) out.push((worth(right[0]) >= worth(left[0]) ? right : left).shift()!);
+  return out;
+}
 
 /**
  * The key of an outside answer in the store (design doc 4.3): the mode and the query as the service gets it, in
@@ -104,24 +115,64 @@ type Hits = ReadonlyMap<string, number>;
 
 export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchService {
   const { db } = catalog;
+  for (const { name, names } of famous?.names() ?? []) learnNames(name, names);
+
+  /** The shipped artists of this plain name, best known first. */
+  const famousCalled = (name: string): string[] =>
+    (ONE_LETTER.has(name) ? [ONE_LETTER.get(name)!.id] : famous?.named(artistNamesOf(name)) ?? []);
+
+  /** "태연만약에" -> "태연 만약에": a query in Hangul without a space, when a shipped artist has exactly this title; every other one as it is. */
+  function spaced(q: string): string {
+    const letters = [...plain(q)];
+    if (!famous || /\s/.test(q.trim()) || !letters.every((letter) => HANGUL.test(letter)) || famousCalled(letters.join('')).length > 0) return q;
+    for (let i = letters.length - 2; i >= 2; i--) {
+      const [left, right] = [letters.slice(0, i).join(''), letters.slice(i).join('')];
+      for (const [name, title] of [[left, right], [right, left]] as const) if (famousCalled(name).some((id) => famous.sings(id, title))) return `${left} ${right}`;
+    }
+    return q;
+  }
+
+  /**
+   * "blue oyster cult" -> "Blue Öyster Cult", "apt rose" -> "apt ROSÉ": the accents of a shipped artist, when the query is a name of several words or stands
+   * beside a title of it. One word alone may mean anything ("rose"): then the artist is only added to what is found.
+   */
+  function withAccents(q: string): string {
+    if (!famous) return q;
+    const tokens = q.trim().split(/\s+/);
+    if (tokens.length === 1 || famousCalled(plain(q)).length > 0) return q;
+    const [whole] = famous.accented(plain(q));
+    if (whole) return whole.name;
+    for (const n of [3, 2, 1].filter((count) => count < tokens.length)) {
+      for (const [name, title, first] of [[tokens.slice(0, n), tokens.slice(n), true], [tokens.slice(-n), tokens.slice(0, -n), false]] as const) {
+        const found = famous.accented(plain(name.join(''))).find(({ id }) => famous.sings(id, plain(title.join(''))));
+        if (found) return first ? `${found.name} ${title.join(' ')}` : `${title.join(' ')} ${found.name}`;
+      }
+    }
+    return q;
+  }
 
   /**
    * Stores the shipped songs of the artist that the query is, before the store is searched; also of one that stands in it by a name in Hangul
-   * ("에픽하이 fly"), or in Latin letters beside a title of it ("yellow coldplay", but not the band Love for "love story").
+   * ("에픽하이 fly"), or in Latin letters or by one letter beside a title of it ("yellow coldplay", "비 깡", but not the band Love for "love story").
    * When the query is such an artist: the place of each of its shipped songs, best known first. They need no waiting then.
    */
   function bringFamous(q: string): Hits | null {
     if (!famous) return null;
     const whole = plain(q);
-    const one = ONE_LETTER.get(whole);
-    const ids = one ? [one.id] : famous.named(artistNamesOf(whole));
+    const ids = famousCalled(whole);
     const tokens = q.trim().split(/\s+/);
-    const parts = [1, 2, 3].filter((n) => n < tokens.length)
+    for (const id of ids) famous.bring(db, id);
+    const pairs = [1, 2, 3].filter((n) => n < tokens.length)
       .flatMap((n) => [[tokens.slice(0, n), tokens.slice(n)], [tokens.slice(-n), tokens.slice(0, -n)]])
-      .map((pair) => pair.map((words) => plain(words.join(''))) as [string, string]).filter(([name]) => [...name].length >= 2)
-      .flatMap(([name, title]) => famous.named(artistNamesOf(name)).filter((id) => /\p{Script=Hangul}/u.test(name) || famous.sings(id, title)));
-    for (const id of new Set([...ids, ...parts])) famous.bring(db, id);
-    const hits = ids.flatMap((id) => famous.songs(id));
+      .map((pair) => pair.map((words) => plain(words.join(''))) as [string, string]);
+    for (const [name, title] of pairs) {
+      const sure = [...name].length >= 2 && HANGUL.test(name);
+      for (const id of famousCalled(name)) if (sure || famous.sings(id, title)) famous.bring(db, id, title);
+    }
+    for (const { id } of famous.accented(whole)) famous.bring(db, id);
+    const isBand = (id: string) => famous.isBand(id, artistNamesOf(whole));
+    const songsOf = (band: boolean) => ids.filter((id) => isBand(id) === band).flatMap((id) => famous.songs(id));
+    const hits = withBand(songsOf(false), songsOf(true));
     return hits.length > 0 ? new Map(hits.map((song, i) => [song.id, i])) : null;
   }
 
@@ -170,7 +221,7 @@ export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchServ
     ];
     // One letter is in the middle of far too many names: only titles that begin with it count, and the artist's own songs.
     const kept = isOneLetter(q) ? found.filter((row) => readingOf(whole, row).songStart) : found;
-    const own = artistsNamed(whole).flatMap((artist) => db.songsOfArtist(artist.id));
+    const own = [...artistsNamed(whole), ...(famous?.accented(whole) ?? [])].flatMap((artist) => db.songsOfArtist(artist.id));
     return [...new Map([...kept, ...own].map((row) => [row.id, row])).values()];
   }
 
@@ -182,20 +233,22 @@ export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchServ
    */
   function rankSongs(q: string, rows: SongRow[], alternative: string | null, intent: string, heard: readonly string[] = [], hits: Hits | null = null): SongBrief[] {
     const typed = plain(q);
-    const forms = [q, ...(alternative ? [alternative] : [])].map((form) => ({ whole: plain(form), words: searchWords(form) }));
+    const forms = [q, ...(alternative ? [alternative] : [])].map((form) => ({ whole: plain(form), words: searchWords(form), called: artistNamesOf(plain(form)) }));
     const keyOf = (row: SongRow) => {
       const title = plain(row.title);
       const core = plainTitle(row.title); // without "(강남스타일)", "- Remastered", "feat. ..."
-      const artist = artistText(row.artist);
+      const names = namesOfCredit(row.artist); // also the Korean ones
+      const artist = names.join(' ');
       let best: number[] | undefined;
-      for (const { whole, words } of forms) {
+      for (const { whole, words, called } of forms) {
+        const theirs = whole !== '' && names.some((name) => called.includes(name));
         const inTitle = (word: string) => title.includes(word);
-        const missing = words.filter((word) => !inTitle(word) && !artist.includes(word)).length;
-        const byArtist = words.filter((word) => !inTitle(word) && artist.includes(word));
+        const missing = theirs ? 0 : words.filter((word) => !inTitle(word) && !artist.includes(word)).length;
+        const byArtist = words.filter((word) => !inTitle(word) && (theirs || artist.includes(word)));
         const rest = words.filter((word) => !byArtist.includes(word)).join('');
         const exact = (text: string) => whole !== '' && (text === whole || (rest !== '' && text === rest));
         const grade = exact(title) || exact(core) ? 0
-          : whole !== '' && (title.startsWith(whole) || artist.startsWith(whole) || (rest !== '' && title.startsWith(rest))) ? 1 : 2;
+          : whole !== '' && (title.startsWith(whole) || artist.startsWith(whole) || theirs || (rest !== '' && title.startsWith(rest))) ? 1 : 2;
         // A song named exactly what was typed ("karma police" → Radiohead's song) beats songs by an artist of that name.
         const key = [missing > 0 ? 1 : 0, isVariantSong(row, q) ? 1 : 0, grade === 0 ? 0 : 1, byArtist.length > 0 ? 0 : 1, grade];
         if (!best || compareKeys(key, best) < 0) best = key;
@@ -213,7 +266,7 @@ export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchServ
     const seen = new Set<string>();
     const result: SongBrief[] = [];
     for (const { row } of ordered) {
-      const key = `${plainTitle(row.title)}\u0000${plain(mainArtist(row.artist))}`;
+      const key = `${plainTitle(row.title)}\u0000${plain(withoutBand(mainArtist(row.artist)))}`;
       if (seen.has(key)) continue;
       seen.add(key);
       result.push(brief(row));
@@ -306,7 +359,7 @@ export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchServ
   }
 
   async function search(typed: string, mode: SearchMode, signal?: AbortSignal): Promise<SearchResponse> {
-    const q = withLatinTitle(typed);
+    const q = withAccents(spaced(withLatinTitle(typed)));
     if (!worthSearching(q, mode)) return { songs: [], artists: [] };
     const famousHere = bringFamous(q);
     // A known Korean artist name is asked for by its name in Latin letters; what is stored is searched with both.
@@ -338,7 +391,7 @@ export function createSearch(catalog: Catalog, famous?: FamousSongs): SearchServ
     const beginsWith = (row: ArtistRow) => row.search.split(' ').some((name) => name.startsWith(plain(q)));
     const localArtists = isOneLetter(q)
       ? (exact.length > 0 ? exact : db.searchArtists(words, 20).filter(beginsWith)).map((row) => ({ ...row, remote: 0 }))
-      : [...exact, ...db.searchArtists(words, 20), ...(english ? db.searchArtists(searchWords(english), 20) : [])]
+      : [...exact, ...(famous?.accented(plain(q)) ?? []).flatMap(({ name }) => db.artistsNamed(plain(name))), ...db.searchArtists(words, 20), ...(english ? db.searchArtists(searchWords(english), 20) : [])]
       .filter((row) => !midWord(row.name))
       .map((row) => ({ ...row, remote: 0 }));
     if (mode === 'local') {

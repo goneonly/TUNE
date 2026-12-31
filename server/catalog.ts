@@ -26,6 +26,8 @@ export interface Catalog {
   cachedSimilar(id: string): SimilarEntry[] | null;
   /** ④ for the songs that are not stored (or too old), 100 at a time. */
   loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal): Promise<void>;
+  /** Those of the songs that loadSongs would let a user wait for. No network. */
+  lacking(ids: readonly string[]): string[];
   /** ⑤ for the songs without a listen count (or too old), 1000 at a time. */
   /** listeners: also for songs whose listens are known, but not by how many people. */
   loadListens(ids: readonly string[], priority: Priority, signal?: AbortSignal, listeners?: boolean): Promise<void>;
@@ -268,6 +270,11 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     return { now: [...first, ...later.slice(0, room)], later: isEarly(priority) ? [] : later.slice(room) };
   }
 
+  function lacking(ids: readonly string[]) {
+    const rows = db.getSongs(ids);
+    return [...new Set(ids)].filter((id) => songNeedsInfo(rows.get(id)) && mustWait(rows.get(id)));
+  }
+
   async function loadSongs(ids: readonly string[], priority: Priority, signal?: AbortSignal) {
     const unique = [...new Set(ids)];
     const { now: wanted, later } = plan('songs', unique, priority, db.getSongs(unique), songNeedsInfo, mustWait, METADATA_BATCH);
@@ -434,6 +441,6 @@ export function createCatalog({ db, upstream, now = Date.now, genreSeeds = {}, s
     }
   }
 
-  return { similar, cachedSimilar, loadSongs, loadListens, topSongs, completeArtist, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, model, ranking, stats };
+  return { similar, cachedSimilar, lacking, loadSongs, loadListens, topSongs, completeArtist, similarArtists, ahead, likely, db, sources, now, genreSeeds, smallSeeds, artistNames, model, ranking, stats };
 }
 

@@ -55,6 +55,8 @@ export const EXPAND_SYNC = 4;
 /** Waiting for those lists stops this long after the pool request began. The requests themselves go on. */
 export const EXPAND_PHASE_MS = 8000;
 export const UNKNOWN_LISTENS = 1000;
+/** Up to so many songs of a full pool may be unknown without anybody waiting for them: they are asked for after the answer (pool.ts). */
+export const LATE_SONGS = 12;
 export const DECAY = 0.86;
 /** The most list requests one pool hands to the background queue. */
 export const BACKGROUND_LISTS = 16;
