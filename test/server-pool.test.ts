@@ -1,7 +1,7 @@
 // @vitest-environment node
 import './server-setup.ts';
 import { describe, expect, it } from 'vitest';
-import { AHEAD_REQUESTS, DECAY, NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE } from '../server/config.ts';
+import { AHEAD_REQUESTS, DECAY, NEIGHBOURS_KEPT, PER_ARTIST, POOL_SIZE, TTL } from '../server/config.ts';
 import { createPoolService, NoSongsError } from '../server/pool.ts';
 import type { PoolObserver } from '../server/pool.ts';
 import type { PoolRequest, PoolResponse } from '../src/api/types.ts';
@@ -434,5 +434,65 @@ describe('pool: while the store fills', () => {
     const third = await build();
     expect(JSON.stringify(second)).not.toBe(JSON.stringify(first));
     expect(JSON.stringify(third)).toBe(JSON.stringify(second));
+  });
+});
+
+describe('pool: songs that are too few to wait for', () => {
+  /**
+   * Song 1 was listened to together with 2 to 51, and each of the next ten with 25 more. Everything is stored, but not the information
+   * about `unknown`, and the lists of only `lists` of the ten: four more are asked for at once, the others after the answer.
+   */
+  async function fullWorld(unknown: readonly number[], { lists = 4, noRelease = [] as readonly number[] } = {}) {
+    const t = setup();
+    for (let n = 1; n <= 301; n++) addSong(t.world, n, n, { album: `Album ${n}` });
+    t.world.similar.set(sid(1), Array.from({ length: 50 }, (_, i) => ({ id: sid(2 + i), score: 200 - i })));
+    for (let n = 2; n <= 11; n++) t.world.similar.set(sid(n), Array.from({ length: 25 }, (_, i) => ({ id: sid(52 + (n - 2) * 25 + i), score: 100 - i })));
+    const all = Array.from({ length: 301 }, (_, i) => i + 1);
+    for (let n = 1; n <= 1 + lists; n++) await t.clock.until(t.catalog.similar(sid(n), 'user'));
+    t.db.addNamedSongs(all.map((n) => ({ id: sid(n), title: `Song ${n}`, artist: `Artist ${n}` })));
+    await t.clock.until(t.catalog.loadSongs(all.filter((n) => !unknown.includes(n)).map(sid), 'user'));
+    await t.clock.until(t.catalog.loadListens(all.map(sid), 'user'));
+    const old = t.clock.now() - TTL.song - 1;
+    for (const n of noRelease) t.db.sqlite.prepare('UPDATE songs SET album = NULL, meta_at = ? WHERE id = ?').run(old, sid(n));
+    const asked = () => t.callsTo('/metadata/').flatMap((call) => (call.body as { recording_mbids: string[] }).recording_mbids);
+    const service = createPoolService(t.catalog);
+    /** The pool, and the songs that were asked about before it was there. */
+    const ask = async () => {
+      const before = asked().length;
+      return t.clock.until(service.build(request([sid(1)]), new AbortController().signal).then((pool) => ({ pool, waitedFor: asked().slice(before).sort() })));
+    };
+    return { ...t, ask, asked };
+  }
+  const far = [202, 227, 228]; // only in the lists that come last (of the songs 8 and 9)
+
+  it('answers without a few unknown songs, asks for them afterwards, and has them the next time', async () => {
+    const whole = await fullWorld([]);
+    const t = await fullWorld(far);
+    const [complete, first] = [await whole.ask(), await t.ask()];
+    expect(first.waitedFor).toEqual([]);
+    expect(first.pool.degraded).toBe(false);
+    expect(ids(complete.pool)).toEqual(expect.arrayContaining(far.map(sid)));
+    expect(ids(first.pool)).toEqual(ids(complete.pool).filter((id) => !far.map(sid).includes(id)));
+    for (const world of [whole, t]) await world.clock.advance(60_000);
+    expect(t.asked().filter((id) => far.map(sid).includes(id)).sort()).toEqual(far.map(sid)); // once
+    expect((await t.ask()).pool).toEqual((await whole.ask()).pool);
+  });
+
+  it('uses songs without a release as they are, and asks for their album afterwards', async () => {
+    const t = await fullWorld([], { noRelease: Array.from({ length: 30 }, (_, i) => 52 + i) });
+    const first = await t.ask();
+    expect(first.waitedFor).toEqual([]);
+    expect(first.pool.songs.find((song) => song.id === sid(52))!.album).toBeNull();
+    await t.clock.advance(60_000);
+    expect((await t.ask()).pool.songs.find((song) => song.id === sid(52))!.album).toBe('Album 52');
+  });
+
+  it('waits when many are unknown, for one of the best neighbours of the listened song, and when no list is missing', async () => {
+    const many = Array.from({ length: 50 }, (_, i) => 202 + i);
+    for (const [unknown, lists] of [[many, 4], [[2], 4], [far, 10]] as const) {
+      const { pool, waitedFor } = await (await fullWorld(unknown, { lists })).ask();
+      expect(waitedFor).toContain(sid(unknown[0]!));
+      expect(ids(pool)).toContain(sid(unknown[0]!));
+    }
   });
 });

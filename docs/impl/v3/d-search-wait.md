@@ -79,3 +79,5 @@
 - 가수의 노래를 MusicBrainz에서 찾아야 하는 노래(목록이 없는 노래)는 여전히 오래 걸린다.
 
 테스트: `test/server-likely.test.ts`, `test/ui-likely.test.ts`, `test/server-routes.test.ts`, `test/server-deploy.test.ts`, `test/ui-search.test.ts`.
+
+**이어서 한 것 (2026-12-31):** 마지막 몇 곡의 정보를 기다리지 않는다. 다른 노래로 다시 잰 가운데 값 3.4 → 2.7초. 빈 저장소에서 켜자마자는 7.3 → 6.3초로 아직 길다. 설계 문서 34장.
